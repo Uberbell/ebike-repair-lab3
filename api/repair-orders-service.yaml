@@ -1,0 +1,921 @@
+openapi: 3.0.3
+info:
+  title: repair-orders-service
+  version: 1.0.0
+  description: Оформление, просмотр и история заказов на ремонт электровелосипедов.
+servers:
+  - url: https://api.ebike.example
+    description: Проектный адрес API Gateway
+tags:
+  - name: public
+    description: HTTPS через API Gateway, с пользовательским JWT.
+paths:
+  /api/v1/orders:
+    post:
+      tags:
+        - public
+      summary: Принять заказ на выезд
+      description: Требует роль клиента. Сохраняет заказ в PREPARING и запускает сагу в фоне. Владельцем
+        становится sub токена. Клиент периодически читает Location до получения checkoutUrl.
+      operationId: createRepairOrder
+      security:
+        - UserJwt: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Стабильный ключ повтора в рамках операции. При повторе тело и параметры должны совпадать.
+          required: true
+          schema:
+            type: string
+            format: uuid
+          example: 2b594f0e-44ef-44c9-8762-251f7cbec101
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOrder"
+            example:
+              serviceId: 1b594f0e-44ef-44c9-8762-251f7cbec101
+              slotId: 1b594f0e-44ef-44c9-8762-251f7cbec102
+              zoneId: msk-center
+              address: Москва, ул. Примерная, д. 10
+              phone: "+79990000001"
+      x-request-example: |-
+        POST /api/v1/orders
+        Authorization: Bearer <access-token>
+        Idempotency-Key: 2b594f0e-44ef-44c9-8762-251f7cbec101
+        Content-Type: application/json
+
+        {
+          "serviceId": "1b594f0e-44ef-44c9-8762-251f7cbec101",
+          "slotId": "1b594f0e-44ef-44c9-8762-251f7cbec102",
+          "zoneId": "msk-center",
+          "address": "Москва, ул. Примерная, д. 10",
+          "phone": "+79990000001"
+        }
+      responses:
+        "202":
+          description: Заявка принята к обработке.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+              example:
+                id: 1b594f0e-44ef-44c9-8762-251f7cbec103
+                serviceId: 1b594f0e-44ef-44c9-8762-251f7cbec101
+                slotId: 1b594f0e-44ef-44c9-8762-251f7cbec102
+                zoneId: msk-center
+                address: Москва, ул. Примерная, д. 10
+                phone: "+79990000001"
+                status: PREPARING
+                createdAt: 2026-12-01T09:00:00Z
+                expiresAt: 2026-12-01T09:15:00Z
+          headers:
+            Location:
+              description: URI карточки заказа.
+              schema:
+                type: string
+              example: /api/v1/orders/1b594f0e-44ef-44c9-8762-251f7cbec103
+        "400":
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                INVALID_REQUEST:
+                  summary: INVALID_REQUEST
+                  value:
+                    type: https://api.ebike.example/problems/invalid-request
+                    title: Некорректный запрос
+                    status: 400
+                    code: INVALID_REQUEST
+                    detail: Параметры или тело запроса не соответствуют контракту.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "401":
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                UNAUTHORIZED:
+                  summary: UNAUTHORIZED
+                  value:
+                    type: https://api.ebike.example/problems/unauthorized
+                    title: Требуется аутентификация
+                    status: 401
+                    code: UNAUTHORIZED
+                    detail: Токен отсутствует, истёк или недействителен.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "403":
+          description: Доступ запрещён
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                FORBIDDEN:
+                  summary: FORBIDDEN
+                  value:
+                    type: https://api.ebike.example/problems/forbidden
+                    title: Доступ запрещён
+                    status: 403
+                    code: FORBIDDEN
+                    detail: Токен не предоставляет полномочия для операции.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "409":
+          description: Конфликт операции
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                IDEMPOTENCY_CONFLICT:
+                  summary: IDEMPOTENCY_CONFLICT
+                  value:
+                    type: https://api.ebike.example/problems/idempotency-conflict
+                    title: Конфликт операции
+                    status: 409
+                    code: IDEMPOTENCY_CONFLICT
+                    detail: С этим ключом ранее был принят запрос с другими параметрами.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "429":
+          description: Слишком много запросов
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                RATE_LIMIT_EXCEEDED:
+                  summary: RATE_LIMIT_EXCEEDED
+                  value:
+                    type: https://api.ebike.example/problems/rate-limit-exceeded
+                    title: Слишком много запросов
+                    status: 429
+                    code: RATE_LIMIT_EXCEEDED
+                    detail: Превышена допустимая частота запросов к API Gateway.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "503":
+          description: Сервис временно недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                SERVICE_UNAVAILABLE:
+                  summary: SERVICE_UNAVAILABLE
+                  value:
+                    type: https://api.ebike.example/problems/service-unavailable
+                    title: Сервис временно недоступен
+                    status: 503
+                    code: SERVICE_UNAVAILABLE
+                    detail: Операция временно недоступна. Повторите запрос позже.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+    get:
+      tags:
+        - public
+      summary: Получить свои заказы
+      description: Возвращает только заказы владельца токена. Выдача отсортирована от новых к старым по
+        createdAt и id.
+      operationId: listRepairOrders
+      security:
+        - UserJwt: []
+      parameters:
+        - name: page
+          in: query
+          description: Номер страницы.
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100000
+            default: 1
+          example: 1
+        - name: size
+          in: query
+          description: Размер страницы.
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+          example: 20
+      x-request-example: |-
+        GET /api/v1/orders?page=1&size=20
+        Authorization: Bearer <access-token>
+      responses:
+        "200":
+          description: Страница заказов.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderPage"
+              example:
+                items:
+                  - id: 1b594f0e-44ef-44c9-8762-251f7cbec103
+                    serviceId: 1b594f0e-44ef-44c9-8762-251f7cbec101
+                    slotId: 1b594f0e-44ef-44c9-8762-251f7cbec102
+                    zoneId: msk-center
+                    address: Москва, ул. Примерная, д. 10
+                    phone: "+79990000001"
+                    status: CONFIRMED
+                    createdAt: 2026-12-01T09:00:00Z
+                    expiresAt: 2026-12-01T09:15:00Z
+                    amountMinor: 350000
+                    currency: RUB
+                page: 1
+                size: 20
+                hasNext: false
+        "400":
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                INVALID_REQUEST:
+                  summary: INVALID_REQUEST
+                  value:
+                    type: https://api.ebike.example/problems/invalid-request
+                    title: Некорректный запрос
+                    status: 400
+                    code: INVALID_REQUEST
+                    detail: Параметры или тело запроса не соответствуют контракту.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "401":
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                UNAUTHORIZED:
+                  summary: UNAUTHORIZED
+                  value:
+                    type: https://api.ebike.example/problems/unauthorized
+                    title: Требуется аутентификация
+                    status: 401
+                    code: UNAUTHORIZED
+                    detail: Токен отсутствует, истёк или недействителен.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "403":
+          description: Доступ запрещён
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                FORBIDDEN:
+                  summary: FORBIDDEN
+                  value:
+                    type: https://api.ebike.example/problems/forbidden
+                    title: Доступ запрещён
+                    status: 403
+                    code: FORBIDDEN
+                    detail: Токен не предоставляет полномочия для операции.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "429":
+          description: Слишком много запросов
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                RATE_LIMIT_EXCEEDED:
+                  summary: RATE_LIMIT_EXCEEDED
+                  value:
+                    type: https://api.ebike.example/problems/rate-limit-exceeded
+                    title: Слишком много запросов
+                    status: 429
+                    code: RATE_LIMIT_EXCEEDED
+                    detail: Превышена допустимая частота запросов к API Gateway.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "503":
+          description: Сервис временно недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                SERVICE_UNAVAILABLE:
+                  summary: SERVICE_UNAVAILABLE
+                  value:
+                    type: https://api.ebike.example/problems/service-unavailable
+                    title: Сервис временно недоступен
+                    status: 503
+                    code: SERVICE_UNAVAILABLE
+                    detail: Операция временно недоступна. Повторите запрос позже.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+  /api/v1/orders/{orderId}:
+    get:
+      tags:
+        - public
+      summary: Получить карточку заказа
+      description: Доступно владельцу. checkoutUrl присутствует в AWAITING_PAYMENT до дедлайна. Сумма
+        появляется после сохранения тарифа.
+      operationId: getRepairOrder
+      security:
+        - UserJwt: []
+      parameters:
+        - name: orderId
+          in: path
+          description: Идентификатор заказа.
+          required: true
+          schema:
+            type: string
+            format: uuid
+          example: 1b594f0e-44ef-44c9-8762-251f7cbec103
+      x-request-example: |-
+        GET /api/v1/orders/1b594f0e-44ef-44c9-8762-251f7cbec103
+        Authorization: Bearer <access-token>
+      responses:
+        "200":
+          description: Текущее состояние заказа.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+              example:
+                id: 1b594f0e-44ef-44c9-8762-251f7cbec103
+                serviceId: 1b594f0e-44ef-44c9-8762-251f7cbec101
+                slotId: 1b594f0e-44ef-44c9-8762-251f7cbec102
+                zoneId: msk-center
+                address: Москва, ул. Примерная, д. 10
+                phone: "+79990000001"
+                status: AWAITING_PAYMENT
+                createdAt: 2026-12-01T09:00:00Z
+                expiresAt: 2026-12-01T09:15:00Z
+                amountMinor: 350000
+                currency: RUB
+                checkoutUrl: https://psp.example/pay/session-421
+        "400":
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                INVALID_REQUEST:
+                  summary: INVALID_REQUEST
+                  value:
+                    type: https://api.ebike.example/problems/invalid-request
+                    title: Некорректный запрос
+                    status: 400
+                    code: INVALID_REQUEST
+                    detail: Параметры или тело запроса не соответствуют контракту.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "401":
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                UNAUTHORIZED:
+                  summary: UNAUTHORIZED
+                  value:
+                    type: https://api.ebike.example/problems/unauthorized
+                    title: Требуется аутентификация
+                    status: 401
+                    code: UNAUTHORIZED
+                    detail: Токен отсутствует, истёк или недействителен.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "403":
+          description: Доступ запрещён
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                FORBIDDEN:
+                  summary: FORBIDDEN
+                  value:
+                    type: https://api.ebike.example/problems/forbidden
+                    title: Доступ запрещён
+                    status: 403
+                    code: FORBIDDEN
+                    detail: Токен не предоставляет полномочия для операции.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "404":
+          description: Объект не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                ORDER_NOT_FOUND:
+                  summary: ORDER_NOT_FOUND
+                  value:
+                    type: https://api.ebike.example/problems/order-not-found
+                    title: Объект не найден
+                    status: 404
+                    code: ORDER_NOT_FOUND
+                    detail: Заказ отсутствует или принадлежит другому пользователю.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "429":
+          description: Слишком много запросов
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                RATE_LIMIT_EXCEEDED:
+                  summary: RATE_LIMIT_EXCEEDED
+                  value:
+                    type: https://api.ebike.example/problems/rate-limit-exceeded
+                    title: Слишком много запросов
+                    status: 429
+                    code: RATE_LIMIT_EXCEEDED
+                    detail: Превышена допустимая частота запросов к API Gateway.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "503":
+          description: Сервис временно недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                SERVICE_UNAVAILABLE:
+                  summary: SERVICE_UNAVAILABLE
+                  value:
+                    type: https://api.ebike.example/problems/service-unavailable
+                    title: Сервис временно недоступен
+                    status: 503
+                    code: SERVICE_UNAVAILABLE
+                    detail: Операция временно недоступна. Повторите запрос позже.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+components:
+  securitySchemes:
+    UserJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Пользовательский токен Keycloak. Права на операцию и владельца проверяет сервис.
+  schemas:
+    Problem:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - title
+        - status
+        - code
+        - detail
+        - traceId
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+          minLength: 1
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        code:
+          type: string
+          pattern: ^[A-Z][A-Z0-9_]+$
+        detail:
+          type: string
+          minLength: 1
+        traceId:
+          type: string
+          format: uuid
+    CreateOrder:
+      type: object
+      additionalProperties: false
+      required:
+        - serviceId
+        - slotId
+        - zoneId
+        - address
+        - phone
+      properties:
+        serviceId:
+          type: string
+          format: uuid
+        slotId:
+          type: string
+          format: uuid
+        zoneId:
+          type: string
+          minLength: 1
+          maxLength: 40
+          pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+        address:
+          type: string
+          minLength: 5
+          maxLength: 300
+        phone:
+          type: string
+          pattern: ^\+[1-9][0-9]{7,14}$
+    Order:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - serviceId
+        - slotId
+        - zoneId
+        - address
+        - phone
+        - status
+        - createdAt
+        - expiresAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        serviceId:
+          type: string
+          format: uuid
+        slotId:
+          type: string
+          format: uuid
+        zoneId:
+          type: string
+          minLength: 1
+          maxLength: 40
+          pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+        address:
+          type: string
+          minLength: 5
+          maxLength: 300
+        phone:
+          type: string
+          pattern: ^\+[1-9][0-9]{7,14}$
+        status:
+          type: string
+          enum:
+            - PREPARING
+            - AWAITING_PAYMENT
+            - CONFIRMING
+            - CANCELLING
+            - CONFIRMED
+            - CANCELLED
+            - REFUND_PENDING
+            - REFUNDED
+        createdAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+        amountMinor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 100000000
+          description: Сумма в копейках.
+        currency:
+          type: string
+          enum:
+            - RUB
+        checkoutUrl:
+          type: string
+          format: uri
+        failureReason:
+          type: string
+          enum:
+            - QUOTE_UNAVAILABLE
+            - SLOT_UNAVAILABLE
+            - PAYMENT_FAILED
+            - CHECKOUT_EXPIRED
+            - HOLD_UNAVAILABLE
+    OrderPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - page
+        - size
+        - hasNext
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Order"
+        page:
+          type: integer
+          minimum: 1
+        size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        hasNext:
+          type: boolean
+    OrderConfirmedEvent:
+      type: object
+      additionalProperties: false
+      required:
+        - eventId
+        - eventType
+        - occurredAt
+        - schemaVersion
+        - correlationId
+        - payload
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        eventType:
+          type: string
+          enum:
+            - order.confirmed
+        occurredAt:
+          type: string
+          format: date-time
+        schemaVersion:
+          type: integer
+          enum:
+            - 1
+        correlationId:
+          type: string
+          format: uuid
+          description: UUID заказа, к которому относится сообщение.
+        payload:
+          type: object
+          additionalProperties: false
+          required:
+            - orderId
+            - orderVersion
+            - phone
+            - slotStartsAt
+          properties:
+            orderId:
+              type: string
+              format: uuid
+            orderVersion:
+              type: integer
+              minimum: 1
+            phone:
+              type: string
+              pattern: ^\+[1-9][0-9]{7,14}$
+            slotStartsAt:
+              type: string
+              format: date-time
+      example:
+        eventId: 3b594f0e-44ef-44c9-8762-251f7cbec101
+        eventType: order.confirmed
+        occurredAt: 2026-12-01T09:04:13Z
+        schemaVersion: 1
+        correlationId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+        payload:
+          orderId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+          orderVersion: 6
+          phone: "+79990000001"
+          slotStartsAt: 2026-12-03T15:00:00+03:00
+    OrderCancelledEvent:
+      type: object
+      additionalProperties: false
+      required:
+        - eventId
+        - eventType
+        - occurredAt
+        - schemaVersion
+        - correlationId
+        - payload
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        eventType:
+          type: string
+          enum:
+            - order.cancelled
+        occurredAt:
+          type: string
+          format: date-time
+        schemaVersion:
+          type: integer
+          enum:
+            - 1
+        correlationId:
+          type: string
+          format: uuid
+          description: UUID заказа, к которому относится сообщение.
+        payload:
+          type: object
+          additionalProperties: false
+          required:
+            - orderId
+            - orderVersion
+            - phone
+            - reason
+          properties:
+            orderId:
+              type: string
+              format: uuid
+            orderVersion:
+              type: integer
+              minimum: 1
+            phone:
+              type: string
+              pattern: ^\+[1-9][0-9]{7,14}$
+            reason:
+              type: string
+              enum:
+                - QUOTE_UNAVAILABLE
+                - SLOT_UNAVAILABLE
+                - PAYMENT_FAILED
+                - CHECKOUT_EXPIRED
+                - HOLD_UNAVAILABLE
+      example:
+        eventId: 3b594f0e-44ef-44c9-8762-251f7cbec102
+        eventType: order.cancelled
+        occurredAt: 2026-12-01T09:15:01Z
+        schemaVersion: 1
+        correlationId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+        payload:
+          orderId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+          orderVersion: 6
+          phone: "+79990000001"
+          reason: CHECKOUT_EXPIRED
+    OrderRefundedEvent:
+      type: object
+      additionalProperties: false
+      required:
+        - eventId
+        - eventType
+        - occurredAt
+        - schemaVersion
+        - correlationId
+        - payload
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        eventType:
+          type: string
+          enum:
+            - order.refunded
+        occurredAt:
+          type: string
+          format: date-time
+        schemaVersion:
+          type: integer
+          enum:
+            - 1
+        correlationId:
+          type: string
+          format: uuid
+          description: UUID заказа, к которому относится сообщение.
+        payload:
+          type: object
+          additionalProperties: false
+          required:
+            - orderId
+            - orderVersion
+            - phone
+            - amountMinor
+            - currency
+          properties:
+            orderId:
+              type: string
+              format: uuid
+            orderVersion:
+              type: integer
+              minimum: 1
+            phone:
+              type: string
+              pattern: ^\+[1-9][0-9]{7,14}$
+            amountMinor:
+              type: integer
+              format: int64
+              minimum: 1
+              maximum: 100000000
+              description: Сумма в копейках.
+            currency:
+              type: string
+              enum:
+                - RUB
+      example:
+        eventId: 3b594f0e-44ef-44c9-8762-251f7cbec103
+        eventType: order.refunded
+        occurredAt: 2026-12-01T09:17:10Z
+        schemaVersion: 1
+        correlationId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+        payload:
+          orderId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+          orderVersion: 8
+          phone: "+79990000001"
+          amountMinor: 350000
+          currency: RUB
+    PaymentRefundRequestedCommand:
+      type: object
+      additionalProperties: false
+      required:
+        - eventId
+        - eventType
+        - occurredAt
+        - schemaVersion
+        - correlationId
+        - payload
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        eventType:
+          type: string
+          enum:
+            - payment.refund.requested
+        occurredAt:
+          type: string
+          format: date-time
+        schemaVersion:
+          type: integer
+          enum:
+            - 1
+        correlationId:
+          type: string
+          format: uuid
+          description: UUID заказа, к которому относится сообщение.
+        payload:
+          type: object
+          additionalProperties: false
+          required:
+            - orderId
+            - paymentId
+            - amountMinor
+            - currency
+            - refundId
+            - reason
+          properties:
+            orderId:
+              type: string
+              format: uuid
+            paymentId:
+              type: string
+              format: uuid
+            amountMinor:
+              type: integer
+              format: int64
+              minimum: 1
+              maximum: 100000000
+              description: Сумма в копейках.
+            currency:
+              type: string
+              enum:
+                - RUB
+            refundId:
+              type: string
+              format: uuid
+            reason:
+              type: string
+              enum:
+                - HOLD_UNAVAILABLE
+                - LATE_PAYMENT
+      example:
+        eventId: 3b594f0e-44ef-44c9-8762-251f7cbec104
+        eventType: payment.refund.requested
+        occurredAt: 2026-12-01T09:15:05Z
+        schemaVersion: 1
+        correlationId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+        payload:
+          orderId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+          paymentId: 1b594f0e-44ef-44c9-8762-251f7cbec105
+          amountMinor: 350000
+          currency: RUB
+          refundId: 1b594f0e-44ef-44c9-8762-251f7cbec106
+          reason: HOLD_UNAVAILABLE
+x-amqp-messages:
+  order.confirmed:
+    exchange: domain.events
+    routingKey: order.confirmed
+    publisher: repair-orders-service
+    subscribers:
+      - notification-service
+    queue: notifications.order-events
+    schema:
+      $ref: "#/components/schemas/OrderConfirmedEvent"
+  order.cancelled:
+    exchange: domain.events
+    routingKey: order.cancelled
+    publisher: repair-orders-service
+    subscribers:
+      - notification-service
+    queue: notifications.order-events
+    schema:
+      $ref: "#/components/schemas/OrderCancelledEvent"
+  order.refunded:
+    exchange: domain.events
+    routingKey: order.refunded
+    publisher: repair-orders-service
+    subscribers:
+      - notification-service
+    queue: notifications.order-events
+    schema:
+      $ref: "#/components/schemas/OrderRefundedEvent"
+  payment.refund.requested:
+    exchange: payment.commands
+    routingKey: payment.refund.requested
+    publisher: repair-orders-service
+    subscribers:
+      - payment-service
+    queue: payments.refund-commands
+    schema:
+      $ref: "#/components/schemas/PaymentRefundRequestedCommand"

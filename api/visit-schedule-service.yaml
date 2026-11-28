@@ -1,0 +1,932 @@
+openapi: 3.0.3
+info:
+  title: visit-schedule-service
+  version: 1.0.0
+  description: Доступность окон выезда мастеров и исключительные временные удержания.
+servers:
+  - url: https://api.ebike.example
+    description: Проектный адрес API Gateway
+tags:
+  - name: public
+    description: HTTPS через API Gateway, с пользовательским JWT.
+  - name: internal
+    description: HTTPS внутри сервисной сети, с сервисным JWT.
+paths:
+  /api/v1/slots:
+    get:
+      tags:
+        - public
+      summary: Получить свободные окна
+      description: date интерпретируется в Europe/Moscow. Выдача отсортирована по startsAt и id. Свободный
+        слот может быть занят после получения списка.
+      operationId: listVisitSlots
+      security:
+        - UserJwt: []
+      parameters:
+        - name: zoneId
+          in: query
+          description: Код зоны обслуживания.
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 40
+            pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+          example: msk-center
+        - name: date
+          in: query
+          description: Календарная дата визита в Europe/Moscow.
+          required: true
+          schema:
+            type: string
+            format: date
+          example: 2026-12-03
+        - name: page
+          in: query
+          description: Номер страницы.
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100000
+            default: 1
+          example: 1
+        - name: size
+          in: query
+          description: Размер страницы.
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+          example: 20
+      x-request-example: |-
+        GET /api/v1/slots?zoneId=msk-center&date=2026-12-03&page=1&size=20
+        Authorization: Bearer <access-token>
+      responses:
+        "200":
+          description: Страница доступных слотов.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SlotPage"
+              example:
+                items:
+                  - id: 1b594f0e-44ef-44c9-8762-251f7cbec102
+                    zoneId: msk-center
+                    startsAt: 2026-12-03T15:00:00+03:00
+                    endsAt: 2026-12-03T16:00:00+03:00
+                page: 1
+                size: 20
+                hasNext: false
+        "400":
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                INVALID_REQUEST:
+                  summary: INVALID_REQUEST
+                  value:
+                    type: https://api.ebike.example/problems/invalid-request
+                    title: Некорректный запрос
+                    status: 400
+                    code: INVALID_REQUEST
+                    detail: Параметры или тело запроса не соответствуют контракту.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "401":
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                UNAUTHORIZED:
+                  summary: UNAUTHORIZED
+                  value:
+                    type: https://api.ebike.example/problems/unauthorized
+                    title: Требуется аутентификация
+                    status: 401
+                    code: UNAUTHORIZED
+                    detail: Токен отсутствует, истёк или недействителен.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "403":
+          description: Доступ запрещён
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                FORBIDDEN:
+                  summary: FORBIDDEN
+                  value:
+                    type: https://api.ebike.example/problems/forbidden
+                    title: Доступ запрещён
+                    status: 403
+                    code: FORBIDDEN
+                    detail: Токен не предоставляет полномочия для операции.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "429":
+          description: Слишком много запросов
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                RATE_LIMIT_EXCEEDED:
+                  summary: RATE_LIMIT_EXCEEDED
+                  value:
+                    type: https://api.ebike.example/problems/rate-limit-exceeded
+                    title: Слишком много запросов
+                    status: 429
+                    code: RATE_LIMIT_EXCEEDED
+                    detail: Превышена допустимая частота запросов к API Gateway.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "503":
+          description: Сервис временно недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                SERVICE_UNAVAILABLE:
+                  summary: SERVICE_UNAVAILABLE
+                  value:
+                    type: https://api.ebike.example/problems/service-unavailable
+                    title: Сервис временно недоступен
+                    status: 503
+                    code: SERVICE_UNAVAILABLE
+                    detail: Операция временно недоступна. Повторите запрос позже.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+  /internal/v1/holds:
+    post:
+      tags:
+        - internal
+      summary: Удержать слот
+      description: Блокирует строку слота и проверяет доступность, зону и дедлайн. holdId заранее выделен в
+        системе заказов. Повтор с тем же ключом и телом возвращает сохранённый ответ.
+      operationId: createHold
+      servers:
+        - url: https://visit-schedule-service.svc.cluster.local
+          description: Внутренний HTTPS-адрес сервиса
+      security:
+        - ServiceJwt: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Стабильный ключ повтора в рамках операции. При повторе тело и параметры должны совпадать.
+          required: true
+          schema:
+            type: string
+            format: uuid
+          example: 2b594f0e-44ef-44c9-8762-251f7cbec102
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateHold"
+            example:
+              holdId: 1b594f0e-44ef-44c9-8762-251f7cbec104
+              orderId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+              slotId: 1b594f0e-44ef-44c9-8762-251f7cbec102
+              zoneId: msk-center
+              expiresAt: 2026-12-01T09:15:00Z
+      x-request-example: |-
+        POST /internal/v1/holds
+        Authorization: Bearer <service-access-token>
+        Idempotency-Key: 2b594f0e-44ef-44c9-8762-251f7cbec102
+        Content-Type: application/json
+
+        {
+          "holdId": "1b594f0e-44ef-44c9-8762-251f7cbec104",
+          "orderId": "1b594f0e-44ef-44c9-8762-251f7cbec103",
+          "slotId": "1b594f0e-44ef-44c9-8762-251f7cbec102",
+          "zoneId": "msk-center",
+          "expiresAt": "2026-12-01T09:15:00Z"
+        }
+      responses:
+        "201":
+          description: Удержание записано.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Hold"
+              example:
+                holdId: 1b594f0e-44ef-44c9-8762-251f7cbec104
+                orderId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+                slotId: 1b594f0e-44ef-44c9-8762-251f7cbec102
+                zoneId: msk-center
+                expiresAt: 2026-12-01T09:15:00Z
+                status: ACTIVE
+        "400":
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                INVALID_REQUEST:
+                  summary: INVALID_REQUEST
+                  value:
+                    type: https://api.ebike.example/problems/invalid-request
+                    title: Некорректный запрос
+                    status: 400
+                    code: INVALID_REQUEST
+                    detail: Параметры или тело запроса не соответствуют контракту.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "401":
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                UNAUTHORIZED:
+                  summary: UNAUTHORIZED
+                  value:
+                    type: https://api.ebike.example/problems/unauthorized
+                    title: Требуется аутентификация
+                    status: 401
+                    code: UNAUTHORIZED
+                    detail: Токен отсутствует, истёк или недействителен.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "403":
+          description: Доступ запрещён
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                FORBIDDEN:
+                  summary: FORBIDDEN
+                  value:
+                    type: https://api.ebike.example/problems/forbidden
+                    title: Доступ запрещён
+                    status: 403
+                    code: FORBIDDEN
+                    detail: Токен не предоставляет полномочия для операции.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "404":
+          description: Объект не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                SLOT_NOT_FOUND:
+                  summary: SLOT_NOT_FOUND
+                  value:
+                    type: https://api.ebike.example/problems/slot-not-found
+                    title: Объект не найден
+                    status: 404
+                    code: SLOT_NOT_FOUND
+                    detail: Слот отсутствует в указанной зоне.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "409":
+          description: Конфликт операции
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                SLOT_UNAVAILABLE:
+                  summary: SLOT_UNAVAILABLE
+                  value:
+                    type: https://api.ebike.example/problems/slot-unavailable
+                    title: Конфликт операции
+                    status: 409
+                    code: SLOT_UNAVAILABLE
+                    detail: Слот уже удержан или занят подтверждённым визитом.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+                HOLD_DEADLINE_PASSED:
+                  summary: HOLD_DEADLINE_PASSED
+                  value:
+                    type: https://api.ebike.example/problems/hold-deadline-passed
+                    title: Конфликт операции
+                    status: 409
+                    code: HOLD_DEADLINE_PASSED
+                    detail: Дедлайн прошёл до записи удержания.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+                HOLD_ID_CONFLICT:
+                  summary: HOLD_ID_CONFLICT
+                  value:
+                    type: https://api.ebike.example/problems/hold-id-conflict
+                    title: Конфликт операции
+                    status: 409
+                    code: HOLD_ID_CONFLICT
+                    detail: У заказа уже есть удержание либо holdId занят другой записью.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+                IDEMPOTENCY_CONFLICT:
+                  summary: IDEMPOTENCY_CONFLICT
+                  value:
+                    type: https://api.ebike.example/problems/idempotency-conflict
+                    title: Конфликт операции
+                    status: 409
+                    code: IDEMPOTENCY_CONFLICT
+                    detail: С этим ключом ранее был принят запрос с другими параметрами.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "503":
+          description: Сервис временно недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                SERVICE_UNAVAILABLE:
+                  summary: SERVICE_UNAVAILABLE
+                  value:
+                    type: https://api.ebike.example/problems/service-unavailable
+                    title: Сервис временно недоступен
+                    status: 503
+                    code: SERVICE_UNAVAILABLE
+                    detail: Операция временно недоступна. Повторите запрос позже.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+  /internal/v1/holds/{holdId}:
+    get:
+      tags:
+        - internal
+      summary: Получить текущее состояние удержания
+      description: Активное по записи удержание с прошедшим дедлайном возвращается как EXPIRED. CONFIRMED
+        остаётся подтверждённым после дедлайна.
+      operationId: getHold
+      servers:
+        - url: https://visit-schedule-service.svc.cluster.local
+          description: Внутренний HTTPS-адрес сервиса
+      security:
+        - ServiceJwt: []
+      parameters:
+        - name: holdId
+          in: path
+          description: Идентификатор удержания.
+          required: true
+          schema:
+            type: string
+            format: uuid
+          example: 1b594f0e-44ef-44c9-8762-251f7cbec104
+      x-request-example: |-
+        GET /internal/v1/holds/1b594f0e-44ef-44c9-8762-251f7cbec104
+        Authorization: Bearer <service-access-token>
+      responses:
+        "200":
+          description: Текущее состояние удержания.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Hold"
+              example:
+                holdId: 1b594f0e-44ef-44c9-8762-251f7cbec104
+                orderId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+                slotId: 1b594f0e-44ef-44c9-8762-251f7cbec102
+                zoneId: msk-center
+                expiresAt: 2026-12-01T09:15:00Z
+                status: EXPIRED
+        "400":
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                INVALID_REQUEST:
+                  summary: INVALID_REQUEST
+                  value:
+                    type: https://api.ebike.example/problems/invalid-request
+                    title: Некорректный запрос
+                    status: 400
+                    code: INVALID_REQUEST
+                    detail: Параметры или тело запроса не соответствуют контракту.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "401":
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                UNAUTHORIZED:
+                  summary: UNAUTHORIZED
+                  value:
+                    type: https://api.ebike.example/problems/unauthorized
+                    title: Требуется аутентификация
+                    status: 401
+                    code: UNAUTHORIZED
+                    detail: Токен отсутствует, истёк или недействителен.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "403":
+          description: Доступ запрещён
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                FORBIDDEN:
+                  summary: FORBIDDEN
+                  value:
+                    type: https://api.ebike.example/problems/forbidden
+                    title: Доступ запрещён
+                    status: 403
+                    code: FORBIDDEN
+                    detail: Токен не предоставляет полномочия для операции.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "404":
+          description: Объект не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                HOLD_NOT_FOUND:
+                  summary: HOLD_NOT_FOUND
+                  value:
+                    type: https://api.ebike.example/problems/hold-not-found
+                    title: Объект не найден
+                    status: 404
+                    code: HOLD_NOT_FOUND
+                    detail: Удержание с этим идентификатором не найдено.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "503":
+          description: Сервис временно недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                SERVICE_UNAVAILABLE:
+                  summary: SERVICE_UNAVAILABLE
+                  value:
+                    type: https://api.ebike.example/problems/service-unavailable
+                    title: Сервис временно недоступен
+                    status: 503
+                    code: SERVICE_UNAVAILABLE
+                    detail: Операция временно недоступна. Повторите запрос позже.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+  /internal/v1/holds/{holdId}/confirm:
+    post:
+      tags:
+        - internal
+      summary: Подтвердить посещение
+      description: Подтверждает только ACTIVE до expiresAt по часам БД расписания. Повтор после коммита
+        возвращает CONFIRMED. Тело запроса отсутствует.
+      operationId: confirmHold
+      servers:
+        - url: https://visit-schedule-service.svc.cluster.local
+          description: Внутренний HTTPS-адрес сервиса
+      security:
+        - ServiceJwt: []
+      parameters:
+        - name: holdId
+          in: path
+          description: Идентификатор удержания.
+          required: true
+          schema:
+            type: string
+            format: uuid
+          example: 1b594f0e-44ef-44c9-8762-251f7cbec104
+        - name: Idempotency-Key
+          in: header
+          description: Стабильный ключ повтора в рамках операции. При повторе тело и параметры должны совпадать.
+          required: true
+          schema:
+            type: string
+            format: uuid
+          example: 2b594f0e-44ef-44c9-8762-251f7cbec104
+      x-request-example: |-
+        POST /internal/v1/holds/1b594f0e-44ef-44c9-8762-251f7cbec104/confirm
+        Authorization: Bearer <service-access-token>
+        Idempotency-Key: 2b594f0e-44ef-44c9-8762-251f7cbec104
+      responses:
+        "200":
+          description: Слот закреплён за заказом.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Hold"
+              example:
+                holdId: 1b594f0e-44ef-44c9-8762-251f7cbec104
+                orderId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+                slotId: 1b594f0e-44ef-44c9-8762-251f7cbec102
+                zoneId: msk-center
+                expiresAt: 2026-12-01T09:15:00Z
+                status: CONFIRMED
+        "400":
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                INVALID_REQUEST:
+                  summary: INVALID_REQUEST
+                  value:
+                    type: https://api.ebike.example/problems/invalid-request
+                    title: Некорректный запрос
+                    status: 400
+                    code: INVALID_REQUEST
+                    detail: Параметры или тело запроса не соответствуют контракту.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "401":
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                UNAUTHORIZED:
+                  summary: UNAUTHORIZED
+                  value:
+                    type: https://api.ebike.example/problems/unauthorized
+                    title: Требуется аутентификация
+                    status: 401
+                    code: UNAUTHORIZED
+                    detail: Токен отсутствует, истёк или недействителен.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "403":
+          description: Доступ запрещён
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                FORBIDDEN:
+                  summary: FORBIDDEN
+                  value:
+                    type: https://api.ebike.example/problems/forbidden
+                    title: Доступ запрещён
+                    status: 403
+                    code: FORBIDDEN
+                    detail: Токен не предоставляет полномочия для операции.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "404":
+          description: Объект не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                HOLD_NOT_FOUND:
+                  summary: HOLD_NOT_FOUND
+                  value:
+                    type: https://api.ebike.example/problems/hold-not-found
+                    title: Объект не найден
+                    status: 404
+                    code: HOLD_NOT_FOUND
+                    detail: Удержание с этим идентификатором не найдено.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "409":
+          description: Конфликт операции
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                HOLD_EXPIRED:
+                  summary: HOLD_EXPIRED
+                  value:
+                    type: https://api.ebike.example/problems/hold-expired
+                    title: Конфликт операции
+                    status: 409
+                    code: HOLD_EXPIRED
+                    detail: Дедлайн удержания истёк. Слот нельзя подтвердить.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+                HOLD_RELEASED:
+                  summary: HOLD_RELEASED
+                  value:
+                    type: https://api.ebike.example/problems/hold-released
+                    title: Конфликт операции
+                    status: 409
+                    code: HOLD_RELEASED
+                    detail: Удержание уже снято.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+                IDEMPOTENCY_CONFLICT:
+                  summary: IDEMPOTENCY_CONFLICT
+                  value:
+                    type: https://api.ebike.example/problems/idempotency-conflict
+                    title: Конфликт операции
+                    status: 409
+                    code: IDEMPOTENCY_CONFLICT
+                    detail: С этим ключом ранее был принят запрос с другими параметрами.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "503":
+          description: Сервис временно недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                SERVICE_UNAVAILABLE:
+                  summary: SERVICE_UNAVAILABLE
+                  value:
+                    type: https://api.ebike.example/problems/service-unavailable
+                    title: Сервис временно недоступен
+                    status: 503
+                    code: SERVICE_UNAVAILABLE
+                    detail: Операция временно недоступна. Повторите запрос позже.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+  /internal/v1/holds/{holdId}/release:
+    post:
+      tags:
+        - internal
+      summary: Снять удержание
+      description: Освобождает ACTIVE. Повтор возвращает RELEASED, а истёкшее удержание возвращается как
+        EXPIRED. Подтверждённую запись снять этой операцией нельзя. Тело запроса отсутствует.
+      operationId: releaseHold
+      servers:
+        - url: https://visit-schedule-service.svc.cluster.local
+          description: Внутренний HTTPS-адрес сервиса
+      security:
+        - ServiceJwt: []
+      parameters:
+        - name: holdId
+          in: path
+          description: Идентификатор удержания.
+          required: true
+          schema:
+            type: string
+            format: uuid
+          example: 1b594f0e-44ef-44c9-8762-251f7cbec104
+        - name: Idempotency-Key
+          in: header
+          description: Стабильный ключ повтора в рамках операции. При повторе тело и параметры должны совпадать.
+          required: true
+          schema:
+            type: string
+            format: uuid
+          example: 2b594f0e-44ef-44c9-8762-251f7cbec105
+      x-request-example: |-
+        POST /internal/v1/holds/1b594f0e-44ef-44c9-8762-251f7cbec104/release
+        Authorization: Bearer <service-access-token>
+        Idempotency-Key: 2b594f0e-44ef-44c9-8762-251f7cbec105
+      responses:
+        "200":
+          description: Слот больше не удерживается.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Hold"
+              example:
+                holdId: 1b594f0e-44ef-44c9-8762-251f7cbec104
+                orderId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+                slotId: 1b594f0e-44ef-44c9-8762-251f7cbec102
+                zoneId: msk-center
+                expiresAt: 2026-12-01T09:15:00Z
+                status: RELEASED
+        "400":
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                INVALID_REQUEST:
+                  summary: INVALID_REQUEST
+                  value:
+                    type: https://api.ebike.example/problems/invalid-request
+                    title: Некорректный запрос
+                    status: 400
+                    code: INVALID_REQUEST
+                    detail: Параметры или тело запроса не соответствуют контракту.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "401":
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                UNAUTHORIZED:
+                  summary: UNAUTHORIZED
+                  value:
+                    type: https://api.ebike.example/problems/unauthorized
+                    title: Требуется аутентификация
+                    status: 401
+                    code: UNAUTHORIZED
+                    detail: Токен отсутствует, истёк или недействителен.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "403":
+          description: Доступ запрещён
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                FORBIDDEN:
+                  summary: FORBIDDEN
+                  value:
+                    type: https://api.ebike.example/problems/forbidden
+                    title: Доступ запрещён
+                    status: 403
+                    code: FORBIDDEN
+                    detail: Токен не предоставляет полномочия для операции.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "404":
+          description: Объект не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                HOLD_NOT_FOUND:
+                  summary: HOLD_NOT_FOUND
+                  value:
+                    type: https://api.ebike.example/problems/hold-not-found
+                    title: Объект не найден
+                    status: 404
+                    code: HOLD_NOT_FOUND
+                    detail: Удержание с этим идентификатором не найдено.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "409":
+          description: Конфликт операции
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                HOLD_ALREADY_CONFIRMED:
+                  summary: HOLD_ALREADY_CONFIRMED
+                  value:
+                    type: https://api.ebike.example/problems/hold-already-confirmed
+                    title: Конфликт операции
+                    status: 409
+                    code: HOLD_ALREADY_CONFIRMED
+                    detail: Удержание уже стало подтверждённым визитом.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+                IDEMPOTENCY_CONFLICT:
+                  summary: IDEMPOTENCY_CONFLICT
+                  value:
+                    type: https://api.ebike.example/problems/idempotency-conflict
+                    title: Конфликт операции
+                    status: 409
+                    code: IDEMPOTENCY_CONFLICT
+                    detail: С этим ключом ранее был принят запрос с другими параметрами.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "503":
+          description: Сервис временно недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                SERVICE_UNAVAILABLE:
+                  summary: SERVICE_UNAVAILABLE
+                  value:
+                    type: https://api.ebike.example/problems/service-unavailable
+                    title: Сервис временно недоступен
+                    status: 503
+                    code: SERVICE_UNAVAILABLE
+                    detail: Операция временно недоступна. Повторите запрос позже.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+components:
+  securitySchemes:
+    UserJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Пользовательский токен Keycloak. Права на операцию и владельца проверяет сервис.
+    ServiceJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Токен Client Credentials с аудиторией сервиса и областью доступа операции.
+  schemas:
+    Problem:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - title
+        - status
+        - code
+        - detail
+        - traceId
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+          minLength: 1
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        code:
+          type: string
+          pattern: ^[A-Z][A-Z0-9_]+$
+        detail:
+          type: string
+          minLength: 1
+        traceId:
+          type: string
+          format: uuid
+    Slot:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - zoneId
+        - startsAt
+        - endsAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        zoneId:
+          type: string
+          minLength: 1
+          maxLength: 40
+          pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+        startsAt:
+          type: string
+          format: date-time
+        endsAt:
+          type: string
+          format: date-time
+    SlotPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - page
+        - size
+        - hasNext
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Slot"
+        page:
+          type: integer
+          minimum: 1
+        size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        hasNext:
+          type: boolean
+    CreateHold:
+      type: object
+      additionalProperties: false
+      required:
+        - holdId
+        - orderId
+        - slotId
+        - zoneId
+        - expiresAt
+      properties:
+        holdId:
+          type: string
+          format: uuid
+        orderId:
+          type: string
+          format: uuid
+        slotId:
+          type: string
+          format: uuid
+        zoneId:
+          type: string
+          minLength: 1
+          maxLength: 40
+          pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+        expiresAt:
+          type: string
+          format: date-time
+          description: Абсолютный дедлайн, зафиксированный при создании заказа.
+    Hold:
+      type: object
+      additionalProperties: false
+      required:
+        - holdId
+        - orderId
+        - slotId
+        - zoneId
+        - expiresAt
+        - status
+      properties:
+        holdId:
+          type: string
+          format: uuid
+        orderId:
+          type: string
+          format: uuid
+        slotId:
+          type: string
+          format: uuid
+        zoneId:
+          type: string
+          minLength: 1
+          maxLength: 40
+          pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+        expiresAt:
+          type: string
+          format: date-time
+          description: Абсолютный дедлайн, зафиксированный при создании заказа.
+        status:
+          type: string
+          enum:
+            - ACTIVE
+            - CONFIRMED
+            - RELEASED
+            - EXPIRED

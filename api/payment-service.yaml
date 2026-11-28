@@ -1,0 +1,1063 @@
+openapi: 3.0.3
+info:
+  title: payment-service
+  version: 1.0.0
+  description: Создание и сверка платёжной сессии, обработка webhook и полный возврат предоплаты.
+servers:
+  - url: https://api.ebike.example
+    description: Проектный адрес API Gateway
+tags:
+  - name: public
+    description: HTTPS через API Gateway, с пользовательским JWT.
+  - name: internal
+    description: HTTPS внутри сервисной сети, с сервисным JWT.
+  - name: webhook
+    description: Вход для платёжного шлюза через API Gateway с HMAC-подписью.
+paths:
+  /api/v1/orders/{orderId}/payment:
+    get:
+      tags:
+        - public
+      summary: Получить карточку платежа для поддержки
+      description: Требует операторское полномочие payment:read. Карточка включает состояние возврата и сумму
+        в копейках.
+      operationId: getPaymentForSupport
+      security:
+        - UserJwt: []
+      parameters:
+        - name: orderId
+          in: path
+          description: Идентификатор заказа.
+          required: true
+          schema:
+            type: string
+            format: uuid
+          example: 1b594f0e-44ef-44c9-8762-251f7cbec103
+      x-request-example: |-
+        GET /api/v1/orders/1b594f0e-44ef-44c9-8762-251f7cbec103/payment
+        Authorization: Bearer <access-token>
+      responses:
+        "200":
+          description: Карточка оплаты и возврата.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentAudit"
+              example:
+                orderId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+                paymentId: 1b594f0e-44ef-44c9-8762-251f7cbec105
+                amountMinor: 350000
+                currency: RUB
+                expiresAt: 2026-12-01T09:15:00Z
+                status: REFUNDED
+                refundId: 1b594f0e-44ef-44c9-8762-251f7cbec106
+                capturedAt: 2026-12-01T09:14:55Z
+                refundedAt: 2026-12-01T09:17:09Z
+        "400":
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                INVALID_REQUEST:
+                  summary: INVALID_REQUEST
+                  value:
+                    type: https://api.ebike.example/problems/invalid-request
+                    title: Некорректный запрос
+                    status: 400
+                    code: INVALID_REQUEST
+                    detail: Параметры или тело запроса не соответствуют контракту.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "401":
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                UNAUTHORIZED:
+                  summary: UNAUTHORIZED
+                  value:
+                    type: https://api.ebike.example/problems/unauthorized
+                    title: Требуется аутентификация
+                    status: 401
+                    code: UNAUTHORIZED
+                    detail: Токен отсутствует, истёк или недействителен.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "403":
+          description: Доступ запрещён
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                FORBIDDEN:
+                  summary: FORBIDDEN
+                  value:
+                    type: https://api.ebike.example/problems/forbidden
+                    title: Доступ запрещён
+                    status: 403
+                    code: FORBIDDEN
+                    detail: Токен не предоставляет полномочия для операции.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "404":
+          description: Объект не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                PAYMENT_NOT_FOUND:
+                  summary: PAYMENT_NOT_FOUND
+                  value:
+                    type: https://api.ebike.example/problems/payment-not-found
+                    title: Объект не найден
+                    status: 404
+                    code: PAYMENT_NOT_FOUND
+                    detail: Платёж ещё не зарегистрирован или отсутствует.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "429":
+          description: Слишком много запросов
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                RATE_LIMIT_EXCEEDED:
+                  summary: RATE_LIMIT_EXCEEDED
+                  value:
+                    type: https://api.ebike.example/problems/rate-limit-exceeded
+                    title: Слишком много запросов
+                    status: 429
+                    code: RATE_LIMIT_EXCEEDED
+                    detail: Превышена допустимая частота запросов к API Gateway.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "503":
+          description: Сервис временно недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                SERVICE_UNAVAILABLE:
+                  summary: SERVICE_UNAVAILABLE
+                  value:
+                    type: https://api.ebike.example/problems/service-unavailable
+                    title: Сервис временно недоступен
+                    status: 503
+                    code: SERVICE_UNAVAILABLE
+                    detail: Операция временно недоступна. Повторите запрос позже.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+  /internal/v1/payments:
+    post:
+      tags:
+        - internal
+      summary: Принять команду создания платежа
+      description: Локально сохраняет CREATING и запускает создание сессии в фоне. paymentId служит ключом
+        внешнего создания. После expiresAt новая сессия не открывается. Платёж на orderId единственный.
+      operationId: createPayment
+      servers:
+        - url: https://payment-service.svc.cluster.local
+          description: Внутренний HTTPS-адрес сервиса
+      security:
+        - ServiceJwt: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          description: Стабильный ключ повтора в рамках операции. При повторе тело и параметры должны совпадать.
+          required: true
+          schema:
+            type: string
+            format: uuid
+          example: 2b594f0e-44ef-44c9-8762-251f7cbec103
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePayment"
+            example:
+              orderId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+              paymentId: 1b594f0e-44ef-44c9-8762-251f7cbec105
+              amountMinor: 350000
+              currency: RUB
+              expiresAt: 2026-12-01T09:15:00Z
+      x-request-example: |-
+        POST /internal/v1/payments
+        Authorization: Bearer <service-access-token>
+        Idempotency-Key: 2b594f0e-44ef-44c9-8762-251f7cbec103
+        Content-Type: application/json
+
+        {
+          "orderId": "1b594f0e-44ef-44c9-8762-251f7cbec103",
+          "paymentId": "1b594f0e-44ef-44c9-8762-251f7cbec105",
+          "amountMinor": 350000,
+          "currency": "RUB",
+          "expiresAt": "2026-12-01T09:15:00Z"
+        }
+      responses:
+        "202":
+          description: Создание платежа принято.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
+              example:
+                orderId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+                paymentId: 1b594f0e-44ef-44c9-8762-251f7cbec105
+                amountMinor: 350000
+                currency: RUB
+                expiresAt: 2026-12-01T09:15:00Z
+                status: CREATING
+        "400":
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                INVALID_REQUEST:
+                  summary: INVALID_REQUEST
+                  value:
+                    type: https://api.ebike.example/problems/invalid-request
+                    title: Некорректный запрос
+                    status: 400
+                    code: INVALID_REQUEST
+                    detail: Параметры или тело запроса не соответствуют контракту.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "401":
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                UNAUTHORIZED:
+                  summary: UNAUTHORIZED
+                  value:
+                    type: https://api.ebike.example/problems/unauthorized
+                    title: Требуется аутентификация
+                    status: 401
+                    code: UNAUTHORIZED
+                    detail: Токен отсутствует, истёк или недействителен.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "403":
+          description: Доступ запрещён
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                FORBIDDEN:
+                  summary: FORBIDDEN
+                  value:
+                    type: https://api.ebike.example/problems/forbidden
+                    title: Доступ запрещён
+                    status: 403
+                    code: FORBIDDEN
+                    detail: Токен не предоставляет полномочия для операции.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "409":
+          description: Конфликт операции
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                PAYMENT_ALREADY_EXISTS:
+                  summary: PAYMENT_ALREADY_EXISTS
+                  value:
+                    type: https://api.ebike.example/problems/payment-already-exists
+                    title: Конфликт операции
+                    status: 409
+                    code: PAYMENT_ALREADY_EXISTS
+                    detail: Для заказа уже есть платёж с другим идентификатором.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+                PAYMENT_DEADLINE_PASSED:
+                  summary: PAYMENT_DEADLINE_PASSED
+                  value:
+                    type: https://api.ebike.example/problems/payment-deadline-passed
+                    title: Конфликт операции
+                    status: 409
+                    code: PAYMENT_DEADLINE_PASSED
+                    detail: Срок создания оплачиваемой сессии истёк.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+                IDEMPOTENCY_CONFLICT:
+                  summary: IDEMPOTENCY_CONFLICT
+                  value:
+                    type: https://api.ebike.example/problems/idempotency-conflict
+                    title: Конфликт операции
+                    status: 409
+                    code: IDEMPOTENCY_CONFLICT
+                    detail: С этим ключом ранее был принят запрос с другими параметрами.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "503":
+          description: Сервис временно недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                SERVICE_UNAVAILABLE:
+                  summary: SERVICE_UNAVAILABLE
+                  value:
+                    type: https://api.ebike.example/problems/service-unavailable
+                    title: Сервис временно недоступен
+                    status: 503
+                    code: SERVICE_UNAVAILABLE
+                    detail: Операция временно недоступна. Повторите запрос позже.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+  /internal/v1/payments/{paymentId}:
+    get:
+      tags:
+        - internal
+      summary: Получить состояние платежа
+      description: Возвращает сохранённое состояние после доступных сверок. При PENDING до expiresAt ответ
+        включает checkoutUrl.
+      operationId: getInternalPayment
+      servers:
+        - url: https://payment-service.svc.cluster.local
+          description: Внутренний HTTPS-адрес сервиса
+      security:
+        - ServiceJwt: []
+      parameters:
+        - name: paymentId
+          in: path
+          description: Заранее выделенный идентификатор платежа.
+          required: true
+          schema:
+            type: string
+            format: uuid
+          example: 1b594f0e-44ef-44c9-8762-251f7cbec105
+      x-request-example: |-
+        GET /internal/v1/payments/1b594f0e-44ef-44c9-8762-251f7cbec105
+        Authorization: Bearer <service-access-token>
+      responses:
+        "200":
+          description: Текущее состояние платежа.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Payment"
+              example:
+                orderId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+                paymentId: 1b594f0e-44ef-44c9-8762-251f7cbec105
+                amountMinor: 350000
+                currency: RUB
+                expiresAt: 2026-12-01T09:15:00Z
+                status: PENDING
+                checkoutUrl: https://psp.example/pay/session-421
+        "400":
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                INVALID_REQUEST:
+                  summary: INVALID_REQUEST
+                  value:
+                    type: https://api.ebike.example/problems/invalid-request
+                    title: Некорректный запрос
+                    status: 400
+                    code: INVALID_REQUEST
+                    detail: Параметры или тело запроса не соответствуют контракту.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "401":
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                UNAUTHORIZED:
+                  summary: UNAUTHORIZED
+                  value:
+                    type: https://api.ebike.example/problems/unauthorized
+                    title: Требуется аутентификация
+                    status: 401
+                    code: UNAUTHORIZED
+                    detail: Токен отсутствует, истёк или недействителен.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "403":
+          description: Доступ запрещён
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                FORBIDDEN:
+                  summary: FORBIDDEN
+                  value:
+                    type: https://api.ebike.example/problems/forbidden
+                    title: Доступ запрещён
+                    status: 403
+                    code: FORBIDDEN
+                    detail: Токен не предоставляет полномочия для операции.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "404":
+          description: Объект не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                PAYMENT_NOT_FOUND:
+                  summary: PAYMENT_NOT_FOUND
+                  value:
+                    type: https://api.ebike.example/problems/payment-not-found
+                    title: Объект не найден
+                    status: 404
+                    code: PAYMENT_NOT_FOUND
+                    detail: Платёж ещё не зарегистрирован или отсутствует.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "503":
+          description: Сервис временно недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                SERVICE_UNAVAILABLE:
+                  summary: SERVICE_UNAVAILABLE
+                  value:
+                    type: https://api.ebike.example/problems/service-unavailable
+                    title: Сервис временно недоступен
+                    status: 503
+                    code: SERVICE_UNAVAILABLE
+                    detail: Операция временно недоступна. Повторите запрос позже.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+  /webhooks/v1/payments:
+    post:
+      tags:
+        - webhook
+      summary: Принять уведомление платёжного шлюза
+      description: Подпись в примере условна. Требует заголовок X-Provider-Timestamp. Для REFUNDED обязателен
+        merchantRefundReference. Сначала сохраняет уведомление и дедуплицирует по providerEventId, затем
+        запускает сверку и обработку в фоне.
+      operationId: acceptProviderWebhook
+      security:
+        - ProviderHmac: []
+      parameters:
+        - name: X-Provider-Timestamp
+          in: header
+          description: Время подписания запроса в UTC.
+          required: true
+          schema:
+            type: string
+            format: date-time
+          example: 2026-12-01T09:04:13Z
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProviderWebhook"
+            example:
+              providerEventId: provider-event-421-captured
+              providerPaymentId: provider-payment-421
+              merchantReference: 1b594f0e-44ef-44c9-8762-251f7cbec105
+              status: CAPTURED
+              occurredAt: 2026-12-01T09:04:12Z
+              amountMinor: 350000
+              currency: RUB
+      x-request-example: |-
+        POST /webhooks/v1/payments
+        X-Provider-Signature: 8ec454fa0e2270b067dffd5e2c171dfe6165966d652bf7e71cc253b7c8295ad40
+        X-Provider-Timestamp: 2026-12-01T09:04:13Z
+        Content-Type: application/json
+
+        {
+          "providerEventId": "provider-event-421-captured",
+          "providerPaymentId": "provider-payment-421",
+          "merchantReference": "1b594f0e-44ef-44c9-8762-251f7cbec105",
+          "status": "CAPTURED",
+          "occurredAt": "2026-12-01T09:04:12Z",
+          "amountMinor": 350000,
+          "currency": "RUB"
+        }
+      responses:
+        "202":
+          description: Уведомление записано или уже было принято.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookReceipt"
+              example:
+                accepted: true
+        "400":
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                INVALID_REQUEST:
+                  summary: INVALID_REQUEST
+                  value:
+                    type: https://api.ebike.example/problems/invalid-request
+                    title: Некорректный запрос
+                    status: 400
+                    code: INVALID_REQUEST
+                    detail: Параметры или тело запроса не соответствуют контракту.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "401":
+          description: Подпись отклонена
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                INVALID_SIGNATURE:
+                  summary: INVALID_SIGNATURE
+                  value:
+                    type: https://api.ebike.example/problems/invalid-signature
+                    title: Подпись отклонена
+                    status: 401
+                    code: INVALID_SIGNATURE
+                    detail: Подпись или время подписанного запроса не прошли проверку.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "409":
+          description: Конфликт операции
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                PROVIDER_EVENT_CONFLICT:
+                  summary: PROVIDER_EVENT_CONFLICT
+                  value:
+                    type: https://api.ebike.example/problems/provider-event-conflict
+                    title: Конфликт операции
+                    status: 409
+                    code: PROVIDER_EVENT_CONFLICT
+                    detail: providerEventId уже используется для другого содержимого.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "429":
+          description: Слишком много запросов
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                RATE_LIMIT_EXCEEDED:
+                  summary: RATE_LIMIT_EXCEEDED
+                  value:
+                    type: https://api.ebike.example/problems/rate-limit-exceeded
+                    title: Слишком много запросов
+                    status: 429
+                    code: RATE_LIMIT_EXCEEDED
+                    detail: Превышена допустимая частота запросов к API Gateway.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "503":
+          description: Сервис временно недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                SERVICE_UNAVAILABLE:
+                  summary: SERVICE_UNAVAILABLE
+                  value:
+                    type: https://api.ebike.example/problems/service-unavailable
+                    title: Сервис временно недоступен
+                    status: 503
+                    code: SERVICE_UNAVAILABLE
+                    detail: Операция временно недоступна. Повторите запрос позже.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+components:
+  securitySchemes:
+    UserJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Пользовательский токен Keycloak. Права на операцию и владельца проверяет сервис.
+    ServiceJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Токен Client Credentials с аудиторией сервиса и областью доступа операции.
+    ProviderHmac:
+      type: apiKey
+      in: header
+      name: X-Provider-Signature
+      description: 64 hex-символа HMAC-SHA256 от UTF-8 timestamp + точки + неизменённого тела. Допустимое
+        смещение времени 300 секунд.
+  schemas:
+    Problem:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - title
+        - status
+        - code
+        - detail
+        - traceId
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+          minLength: 1
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        code:
+          type: string
+          pattern: ^[A-Z][A-Z0-9_]+$
+        detail:
+          type: string
+          minLength: 1
+        traceId:
+          type: string
+          format: uuid
+    CreatePayment:
+      type: object
+      additionalProperties: false
+      required:
+        - orderId
+        - paymentId
+        - amountMinor
+        - currency
+        - expiresAt
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        paymentId:
+          type: string
+          format: uuid
+        amountMinor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 100000000
+          description: Сумма в копейках.
+        currency:
+          type: string
+          enum:
+            - RUB
+        expiresAt:
+          type: string
+          format: date-time
+    Payment:
+      type: object
+      additionalProperties: false
+      required:
+        - orderId
+        - paymentId
+        - amountMinor
+        - currency
+        - expiresAt
+        - status
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        paymentId:
+          type: string
+          format: uuid
+        amountMinor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 100000000
+          description: Сумма в копейках.
+        currency:
+          type: string
+          enum:
+            - RUB
+        expiresAt:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum:
+            - CREATING
+            - PENDING
+            - CAPTURED
+            - FAILED
+            - REFUND_PENDING
+            - REFUNDED
+        failureReason:
+          type: string
+          enum:
+            - DECLINED
+            - SESSION_EXPIRED
+        refundId:
+          type: string
+          format: uuid
+        capturedAt:
+          type: string
+          format: date-time
+        refundedAt:
+          type: string
+          format: date-time
+        checkoutUrl:
+          type: string
+          format: uri
+    PaymentAudit:
+      type: object
+      additionalProperties: false
+      required:
+        - orderId
+        - paymentId
+        - amountMinor
+        - currency
+        - expiresAt
+        - status
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        paymentId:
+          type: string
+          format: uuid
+        amountMinor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 100000000
+          description: Сумма в копейках.
+        currency:
+          type: string
+          enum:
+            - RUB
+        expiresAt:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum:
+            - CREATING
+            - PENDING
+            - CAPTURED
+            - FAILED
+            - REFUND_PENDING
+            - REFUNDED
+        failureReason:
+          type: string
+          enum:
+            - DECLINED
+            - SESSION_EXPIRED
+        refundId:
+          type: string
+          format: uuid
+        capturedAt:
+          type: string
+          format: date-time
+        refundedAt:
+          type: string
+          format: date-time
+    ProviderWebhook:
+      type: object
+      additionalProperties: false
+      required:
+        - providerEventId
+        - providerPaymentId
+        - merchantReference
+        - status
+        - occurredAt
+        - amountMinor
+        - currency
+      properties:
+        providerEventId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        providerPaymentId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        merchantReference:
+          type: string
+          format: uuid
+          description: paymentId, переданный платёжному шлюзу.
+        status:
+          type: string
+          enum:
+            - CAPTURED
+            - DECLINED
+            - EXPIRED
+            - REFUNDED
+        occurredAt:
+          type: string
+          format: date-time
+        amountMinor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 100000000
+          description: Сумма в копейках.
+        currency:
+          type: string
+          enum:
+            - RUB
+        merchantRefundReference:
+          type: string
+          format: uuid
+      oneOf:
+        - type: object
+          required:
+            - status
+          properties:
+            status:
+              type: string
+              enum:
+                - CAPTURED
+                - DECLINED
+                - EXPIRED
+        - type: object
+          required:
+            - status
+            - merchantRefundReference
+          properties:
+            status:
+              type: string
+              enum:
+                - REFUNDED
+    WebhookReceipt:
+      type: object
+      additionalProperties: false
+      required:
+        - accepted
+      properties:
+        accepted:
+          type: boolean
+          enum:
+            - true
+    PaymentCapturedEvent:
+      type: object
+      additionalProperties: false
+      required:
+        - eventId
+        - eventType
+        - occurredAt
+        - schemaVersion
+        - correlationId
+        - payload
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        eventType:
+          type: string
+          enum:
+            - payment.captured
+        occurredAt:
+          type: string
+          format: date-time
+        schemaVersion:
+          type: integer
+          enum:
+            - 1
+        correlationId:
+          type: string
+          format: uuid
+          description: UUID заказа, к которому относится сообщение.
+        payload:
+          type: object
+          additionalProperties: false
+          required:
+            - orderId
+            - paymentId
+            - amountMinor
+            - currency
+            - capturedAt
+          properties:
+            orderId:
+              type: string
+              format: uuid
+            paymentId:
+              type: string
+              format: uuid
+            amountMinor:
+              type: integer
+              format: int64
+              minimum: 1
+              maximum: 100000000
+              description: Сумма в копейках.
+            currency:
+              type: string
+              enum:
+                - RUB
+            capturedAt:
+              type: string
+              format: date-time
+      example:
+        eventId: 3b594f0e-44ef-44c9-8762-251f7cbec105
+        eventType: payment.captured
+        occurredAt: 2026-12-01T09:04:12Z
+        schemaVersion: 1
+        correlationId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+        payload:
+          orderId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+          paymentId: 1b594f0e-44ef-44c9-8762-251f7cbec105
+          amountMinor: 350000
+          currency: RUB
+          capturedAt: 2026-12-01T09:04:12Z
+    PaymentFailedEvent:
+      type: object
+      additionalProperties: false
+      required:
+        - eventId
+        - eventType
+        - occurredAt
+        - schemaVersion
+        - correlationId
+        - payload
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        eventType:
+          type: string
+          enum:
+            - payment.failed
+        occurredAt:
+          type: string
+          format: date-time
+        schemaVersion:
+          type: integer
+          enum:
+            - 1
+        correlationId:
+          type: string
+          format: uuid
+          description: UUID заказа, к которому относится сообщение.
+        payload:
+          type: object
+          additionalProperties: false
+          required:
+            - orderId
+            - paymentId
+            - reason
+          properties:
+            orderId:
+              type: string
+              format: uuid
+            paymentId:
+              type: string
+              format: uuid
+            reason:
+              type: string
+              enum:
+                - DECLINED
+                - SESSION_EXPIRED
+      example:
+        eventId: 3b594f0e-44ef-44c9-8762-251f7cbec106
+        eventType: payment.failed
+        occurredAt: 2026-12-01T09:04:12Z
+        schemaVersion: 1
+        correlationId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+        payload:
+          orderId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+          paymentId: 1b594f0e-44ef-44c9-8762-251f7cbec105
+          reason: DECLINED
+    PaymentRefundedEvent:
+      type: object
+      additionalProperties: false
+      required:
+        - eventId
+        - eventType
+        - occurredAt
+        - schemaVersion
+        - correlationId
+        - payload
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        eventType:
+          type: string
+          enum:
+            - payment.refunded
+        occurredAt:
+          type: string
+          format: date-time
+        schemaVersion:
+          type: integer
+          enum:
+            - 1
+        correlationId:
+          type: string
+          format: uuid
+          description: UUID заказа, к которому относится сообщение.
+        payload:
+          type: object
+          additionalProperties: false
+          required:
+            - orderId
+            - paymentId
+            - amountMinor
+            - currency
+            - refundId
+            - refundedAt
+          properties:
+            orderId:
+              type: string
+              format: uuid
+            paymentId:
+              type: string
+              format: uuid
+            amountMinor:
+              type: integer
+              format: int64
+              minimum: 1
+              maximum: 100000000
+              description: Сумма в копейках.
+            currency:
+              type: string
+              enum:
+                - RUB
+            refundId:
+              type: string
+              format: uuid
+            refundedAt:
+              type: string
+              format: date-time
+      example:
+        eventId: 3b594f0e-44ef-44c9-8762-251f7cbec107
+        eventType: payment.refunded
+        occurredAt: 2026-12-01T09:17:10Z
+        schemaVersion: 1
+        correlationId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+        payload:
+          orderId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+          paymentId: 1b594f0e-44ef-44c9-8762-251f7cbec105
+          amountMinor: 350000
+          currency: RUB
+          refundId: 1b594f0e-44ef-44c9-8762-251f7cbec106
+          refundedAt: 2026-12-01T09:17:09Z
+x-amqp-messages:
+  payment.captured:
+    exchange: domain.events
+    routingKey: payment.captured
+    publisher: payment-service
+    subscribers:
+      - repair-orders-service
+    queue: orders.payment-events
+    schema:
+      $ref: "#/components/schemas/PaymentCapturedEvent"
+  payment.failed:
+    exchange: domain.events
+    routingKey: payment.failed
+    publisher: payment-service
+    subscribers:
+      - repair-orders-service
+    queue: orders.payment-events
+    schema:
+      $ref: "#/components/schemas/PaymentFailedEvent"
+  payment.refunded:
+    exchange: domain.events
+    routingKey: payment.refunded
+    publisher: payment-service
+    subscribers:
+      - repair-orders-service
+    queue: orders.payment-events
+    schema:
+      $ref: "#/components/schemas/PaymentRefundedEvent"

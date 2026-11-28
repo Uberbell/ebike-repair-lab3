@@ -1,0 +1,402 @@
+openapi: 3.0.3
+info:
+  title: service-catalog-service
+  version: 1.0.0
+  description: Каталог работ по выездному ремонту электровелосипедов и актуальные тарифы по зонам.
+servers:
+  - url: https://api.ebike.example
+    description: Проектный адрес API Gateway
+tags:
+  - name: public
+    description: HTTPS через API Gateway, с пользовательским JWT.
+  - name: internal
+    description: HTTPS внутри сервисной сети, с сервисным JWT.
+paths:
+  /api/v1/services:
+    get:
+      tags:
+        - public
+      summary: Получить каталог работ
+      description: Показывает активные работы. При наличии zoneId оставляет услуги, доступные в этой зоне.
+        Сортировка по названию, затем по id.
+      operationId: listServices
+      security:
+        - UserJwt: []
+      parameters:
+        - name: zoneId
+          in: query
+          description: Код зоны обслуживания.
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 40
+            pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+          example: msk-center
+        - name: page
+          in: query
+          description: Номер страницы.
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100000
+            default: 1
+          example: 1
+        - name: size
+          in: query
+          description: Размер страницы.
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+          example: 20
+      x-request-example: |-
+        GET /api/v1/services?zoneId=msk-center&page=1&size=20
+        Authorization: Bearer <access-token>
+      responses:
+        "200":
+          description: Страница услуг.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ServicePage"
+              example:
+                items:
+                  - id: 1b594f0e-44ef-44c9-8762-251f7cbec101
+                    name: Диагностика электропривода
+                    description: Выездная диагностика двигателя, контроллера и датчиков электровелосипеда.
+                    durationMinutes: 60
+                page: 1
+                size: 20
+                hasNext: false
+        "400":
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                INVALID_REQUEST:
+                  summary: INVALID_REQUEST
+                  value:
+                    type: https://api.ebike.example/problems/invalid-request
+                    title: Некорректный запрос
+                    status: 400
+                    code: INVALID_REQUEST
+                    detail: Параметры или тело запроса не соответствуют контракту.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "401":
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                UNAUTHORIZED:
+                  summary: UNAUTHORIZED
+                  value:
+                    type: https://api.ebike.example/problems/unauthorized
+                    title: Требуется аутентификация
+                    status: 401
+                    code: UNAUTHORIZED
+                    detail: Токен отсутствует, истёк или недействителен.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "403":
+          description: Доступ запрещён
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                FORBIDDEN:
+                  summary: FORBIDDEN
+                  value:
+                    type: https://api.ebike.example/problems/forbidden
+                    title: Доступ запрещён
+                    status: 403
+                    code: FORBIDDEN
+                    detail: Токен не предоставляет полномочия для операции.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "429":
+          description: Слишком много запросов
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                RATE_LIMIT_EXCEEDED:
+                  summary: RATE_LIMIT_EXCEEDED
+                  value:
+                    type: https://api.ebike.example/problems/rate-limit-exceeded
+                    title: Слишком много запросов
+                    status: 429
+                    code: RATE_LIMIT_EXCEEDED
+                    detail: Превышена допустимая частота запросов к API Gateway.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "503":
+          description: Сервис временно недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                SERVICE_UNAVAILABLE:
+                  summary: SERVICE_UNAVAILABLE
+                  value:
+                    type: https://api.ebike.example/problems/service-unavailable
+                    title: Сервис временно недоступен
+                    status: 503
+                    code: SERVICE_UNAVAILABLE
+                    detail: Операция временно недоступна. Повторите запрос позже.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+  /internal/v1/services/{serviceId}/quote:
+    get:
+      tags:
+        - internal
+      summary: Получить тариф на работу
+      description: Возвращает действующий тариф для пары услуги и зоны. Заказы сохраняют версию и сумму в
+        своём снимке.
+      operationId: getServiceQuote
+      servers:
+        - url: https://service-catalog-service.svc.cluster.local
+          description: Внутренний HTTPS-адрес сервиса
+      security:
+        - ServiceJwt: []
+      parameters:
+        - name: serviceId
+          in: path
+          description: Идентификатор работы из каталога.
+          required: true
+          schema:
+            type: string
+            format: uuid
+          example: 1b594f0e-44ef-44c9-8762-251f7cbec101
+        - name: zoneId
+          in: query
+          description: Код зоны обслуживания.
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 40
+            pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+          example: msk-center
+      x-request-example: |-
+        GET /internal/v1/services/1b594f0e-44ef-44c9-8762-251f7cbec101/quote?zoneId=msk-center
+        Authorization: Bearer <service-access-token>
+      responses:
+        "200":
+          description: Найден активный тариф.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Quote"
+              example:
+                serviceId: 1b594f0e-44ef-44c9-8762-251f7cbec101
+                zoneId: msk-center
+                priceVersion: 7
+                amountMinor: 350000
+                currency: RUB
+        "400":
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                INVALID_REQUEST:
+                  summary: INVALID_REQUEST
+                  value:
+                    type: https://api.ebike.example/problems/invalid-request
+                    title: Некорректный запрос
+                    status: 400
+                    code: INVALID_REQUEST
+                    detail: Параметры или тело запроса не соответствуют контракту.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "401":
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                UNAUTHORIZED:
+                  summary: UNAUTHORIZED
+                  value:
+                    type: https://api.ebike.example/problems/unauthorized
+                    title: Требуется аутентификация
+                    status: 401
+                    code: UNAUTHORIZED
+                    detail: Токен отсутствует, истёк или недействителен.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "403":
+          description: Доступ запрещён
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                FORBIDDEN:
+                  summary: FORBIDDEN
+                  value:
+                    type: https://api.ebike.example/problems/forbidden
+                    title: Доступ запрещён
+                    status: 403
+                    code: FORBIDDEN
+                    detail: Токен не предоставляет полномочия для операции.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "404":
+          description: Объект не найден
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                QUOTE_NOT_FOUND:
+                  summary: QUOTE_NOT_FOUND
+                  value:
+                    type: https://api.ebike.example/problems/quote-not-found
+                    title: Объект не найден
+                    status: 404
+                    code: QUOTE_NOT_FOUND
+                    detail: Работа или активный тариф для этой зоны не найдены.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "503":
+          description: Сервис временно недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                SERVICE_UNAVAILABLE:
+                  summary: SERVICE_UNAVAILABLE
+                  value:
+                    type: https://api.ebike.example/problems/service-unavailable
+                    title: Сервис временно недоступен
+                    status: 503
+                    code: SERVICE_UNAVAILABLE
+                    detail: Операция временно недоступна. Повторите запрос позже.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+components:
+  securitySchemes:
+    UserJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Пользовательский токен Keycloak. Права на операцию и владельца проверяет сервис.
+    ServiceJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Токен Client Credentials с аудиторией сервиса и областью доступа операции.
+  schemas:
+    Problem:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - title
+        - status
+        - code
+        - detail
+        - traceId
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+          minLength: 1
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        code:
+          type: string
+          pattern: ^[A-Z][A-Z0-9_]+$
+        detail:
+          type: string
+          minLength: 1
+        traceId:
+          type: string
+          format: uuid
+    Service:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - description
+        - durationMinutes
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        description:
+          type: string
+          minLength: 1
+          maxLength: 400
+        durationMinutes:
+          type: integer
+          enum:
+            - 60
+    ServicePage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - page
+        - size
+        - hasNext
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Service"
+        page:
+          type: integer
+          minimum: 1
+        size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        hasNext:
+          type: boolean
+    Quote:
+      type: object
+      additionalProperties: false
+      required:
+        - serviceId
+        - zoneId
+        - priceVersion
+        - amountMinor
+        - currency
+      properties:
+        serviceId:
+          type: string
+          format: uuid
+        zoneId:
+          type: string
+          minLength: 1
+          maxLength: 40
+          pattern: ^[a-z0-9]+(-[a-z0-9]+)*$
+        priceVersion:
+          type: integer
+          minimum: 1
+        amountMinor:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 100000000
+          description: Сумма в копейках.
+        currency:
+          type: string
+          enum:
+            - RUB

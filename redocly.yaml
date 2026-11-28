@@ -1,0 +1,7 @@
+extends:
+  - recommended
+rules:
+  # The project has no distribution license specified.
+  info-license: off
+  # Message schemas are used by AMQP bindings declared in x-amqp-messages.
+  no-unused-components: off

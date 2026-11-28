@@ -1,0 +1,260 @@
+openapi: 3.0.3
+info:
+  title: notification-service
+  version: 1.0.0
+  description: Журнал SMS о подтверждении визита, отмене и возврате для службы поддержки.
+servers:
+  - url: https://api.ebike.example
+    description: Проектный адрес API Gateway
+tags:
+  - name: public
+    description: HTTPS через API Gateway, с пользовательским JWT.
+paths:
+  /api/v1/notifications:
+    get:
+      tags:
+        - public
+      summary: Получить журнал SMS по заказу
+      description: Требует операторское полномочие notification:read. Выдача отсортирована по updatedAt от
+        новых к старым, затем по id. Пустая страница означает отсутствие записей.
+      operationId: listNotificationsForOrder
+      security:
+        - UserJwt: []
+      parameters:
+        - name: orderId
+          in: query
+          description: Идентификатор заказа для поиска.
+          required: true
+          schema:
+            type: string
+            format: uuid
+          example: 1b594f0e-44ef-44c9-8762-251f7cbec103
+        - name: page
+          in: query
+          description: Номер страницы.
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100000
+            default: 1
+          example: 1
+        - name: size
+          in: query
+          description: Размер страницы.
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+          example: 20
+      x-request-example: |-
+        GET /api/v1/notifications?orderId=1b594f0e-44ef-44c9-8762-251f7cbec103&page=1&size=20
+        Authorization: Bearer <access-token>
+      responses:
+        "200":
+          description: Страница записей доставки.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationPage"
+              example:
+                items:
+                  - id: 1b594f0e-44ef-44c9-8762-251f7cbec107
+                    orderId: 1b594f0e-44ef-44c9-8762-251f7cbec103
+                    eventId: 3b594f0e-44ef-44c9-8762-251f7cbec101
+                    eventType: order.confirmed
+                    status: DELIVERED
+                    attemptCount: 1
+                    updatedAt: 2026-12-01T09:04:28Z
+                    deliveredAt: 2026-12-01T09:04:28Z
+                page: 1
+                size: 20
+                hasNext: false
+        "400":
+          description: Некорректный запрос
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                INVALID_REQUEST:
+                  summary: INVALID_REQUEST
+                  value:
+                    type: https://api.ebike.example/problems/invalid-request
+                    title: Некорректный запрос
+                    status: 400
+                    code: INVALID_REQUEST
+                    detail: Параметры или тело запроса не соответствуют контракту.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "401":
+          description: Требуется аутентификация
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                UNAUTHORIZED:
+                  summary: UNAUTHORIZED
+                  value:
+                    type: https://api.ebike.example/problems/unauthorized
+                    title: Требуется аутентификация
+                    status: 401
+                    code: UNAUTHORIZED
+                    detail: Токен отсутствует, истёк или недействителен.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "403":
+          description: Доступ запрещён
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                FORBIDDEN:
+                  summary: FORBIDDEN
+                  value:
+                    type: https://api.ebike.example/problems/forbidden
+                    title: Доступ запрещён
+                    status: 403
+                    code: FORBIDDEN
+                    detail: Токен не предоставляет полномочия для операции.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "429":
+          description: Слишком много запросов
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                RATE_LIMIT_EXCEEDED:
+                  summary: RATE_LIMIT_EXCEEDED
+                  value:
+                    type: https://api.ebike.example/problems/rate-limit-exceeded
+                    title: Слишком много запросов
+                    status: 429
+                    code: RATE_LIMIT_EXCEEDED
+                    detail: Превышена допустимая частота запросов к API Gateway.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+        "503":
+          description: Сервис временно недоступен
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                SERVICE_UNAVAILABLE:
+                  summary: SERVICE_UNAVAILABLE
+                  value:
+                    type: https://api.ebike.example/problems/service-unavailable
+                    title: Сервис временно недоступен
+                    status: 503
+                    code: SERVICE_UNAVAILABLE
+                    detail: Операция временно недоступна. Повторите запрос позже.
+                    traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+components:
+  securitySchemes:
+    UserJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Пользовательский токен Keycloak. Права на операцию и владельца проверяет сервис.
+  schemas:
+    Problem:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - title
+        - status
+        - code
+        - detail
+        - traceId
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+          minLength: 1
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        code:
+          type: string
+          pattern: ^[A-Z][A-Z0-9_]+$
+        detail:
+          type: string
+          minLength: 1
+        traceId:
+          type: string
+          format: uuid
+    Notification:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - orderId
+        - eventId
+        - eventType
+        - status
+        - attemptCount
+        - updatedAt
+      properties:
+        id:
+          type: string
+          format: uuid
+        orderId:
+          type: string
+          format: uuid
+        eventId:
+          type: string
+          format: uuid
+        eventType:
+          type: string
+          enum:
+            - order.confirmed
+            - order.cancelled
+            - order.refunded
+        status:
+          type: string
+          enum:
+            - QUEUED
+            - SUBMITTED
+            - DELIVERED
+            - FAILED
+        attemptCount:
+          type: integer
+          minimum: 0
+        updatedAt:
+          type: string
+          format: date-time
+        deliveredAt:
+          type: string
+          format: date-time
+        lastErrorCode:
+          type: string
+          maxLength: 64
+    NotificationPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - page
+        - size
+        - hasNext
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Notification"
+        page:
+          type: integer
+          minimum: 1
+        size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        hasNext:
+          type: boolean
