@@ -82,10 +82,10 @@
           "script": {
             "type": "text/javascript",
             "exec": [
-              "pm.test('Заказ принят, HTTP 202', () => pm.response.to.have.status(202));",
+              "pm.test('Заявка принята, HTTP 202', () => pm.response.to.have.status(202));",
               "const o = pm.response.json(); pm.collectionVariables.set('orderId', o.id);",
-              "pm.test('Заказ ожидает оплату', () => pm.expect(o.status).to.eql('AWAITING_PAYMENT'));",
-              "pm.test('Есть id, срок и Location', () => { pm.expect(o.id).to.be.a('string'); pm.expect(o.expiresAt).to.be.a('string'); pm.expect(pm.response.headers.get('Location')).to.include(o.id); });"
+              "pm.test('Ожидает решения мастера', () => pm.expect(o.status).to.eql('WAITING_FOR_MASTER'));",
+              "pm.test('Есть id и Location', () => { pm.expect(o.id).to.be.a('string'); pm.expect(pm.response.headers.get('Location')).to.include(o.id); });"
             ]
           }
         }
@@ -100,7 +100,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"serviceId\": \"1b594f0e-44ef-44c9-8762-251f7cbec101\",\n  \"slotId\": \"1b594f0e-44ef-44c9-8762-251f7cbec102\",\n  \"zoneId\": \"msk-center\",\n  \"address\": \"Москва, ул. Примерная, д. 10\",\n  \"phone\": \"+79990000001\"\n}",
+          "raw": "{\r\n  \"serviceId\": \"1b594f0e-44ef-44c9-8762-251f7cbec101\",\r\n  \"slotId\": \"1b594f0e-44ef-44c9-8762-251f7cbec102\",\r\n  \"zoneId\": \"msk-center\",\r\n  \"address\": \"Москва, ул. Примерная, д. 10\",\r\n  \"phone\": \"+79990000001\",\r\n  \"description\": \"Диагностика двигателя и контроллера\"\r\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -109,6 +109,114 @@
         },
         "url": "{{baseUrl}}/api/v1/orders"
       }
+    },
+    {
+      "name": "4. Мастер 1 получает заявку",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/master/orders?masterId=master-001"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Заявка видна мастеру', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().items.some(x=>x.orderId===pm.collectionVariables.get('orderId'))).to.be.true; });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Мастер 1 отказывается",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v1/master/orders/{{orderId}}/decline",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"masterId\":\"master-001\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Отказ не закрывает заявку для других мастеров', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().decision).to.eql('DECLINED'); pm.expect(pm.response.json().status).to.eql('WAITING_FOR_MASTER'); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "6. Заявка скрыта от отказавшегося мастера",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/master/orders?masterId=master-001"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Отказавшийся мастер больше не видит заявку', () => pm.expect(pm.response.json().items.some(x=>x.orderId===pm.collectionVariables.get('orderId'))).to.be.false);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "7. Мастер 2 получает ту же заявку",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/master/orders?masterId=master-002"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Заявка доступна следующему мастеру', () => pm.expect(pm.response.json().items.some(x=>x.orderId===pm.collectionVariables.get('orderId'))).to.be.true);"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "8. Мастер 2 принимает заявку",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v1/master/orders/{{orderId}}/accept",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"masterId\":\"master-002\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Принятие назначило мастера и создало платёж', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('AWAITING_PAYMENT'); pm.expect(pm.response.json().masterId).to.eql('master-002'); });"
+            ]
+          }
+        }
+      ]
     },
     {
       "name": "4. Повторить создание с тем же ключом",
@@ -134,7 +242,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"serviceId\": \"1b594f0e-44ef-44c9-8762-251f7cbec101\",\n  \"slotId\": \"1b594f0e-44ef-44c9-8762-251f7cbec102\",\n  \"zoneId\": \"msk-center\",\n  \"address\": \"Москва, ул. Примерная, д. 10\",\n  \"phone\": \"+79990000001\"\n}",
+          "raw": "{\r\n  \"serviceId\": \"1b594f0e-44ef-44c9-8762-251f7cbec101\",\r\n  \"slotId\": \"1b594f0e-44ef-44c9-8762-251f7cbec102\",\r\n  \"zoneId\": \"msk-center\",\r\n  \"address\": \"Москва, ул. Примерная, д. 10\",\r\n  \"phone\": \"+79990000001\",\r\n  \"description\": \"Диагностика двигателя и контроллера\"\r\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -168,7 +276,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"serviceId\": \"1b594f0e-44ef-44c9-8762-251f7cbec101\",\n  \"slotId\": \"1b594f0e-44ef-44c9-8762-251f7cbec102\",\n  \"zoneId\": \"msk-center\",\n  \"address\": \"Москва, другой адрес, 99\",\n  \"phone\": \"+79990000001\"\n}",
+          "raw": "{\r\n  \"serviceId\": \"1b594f0e-44ef-44c9-8762-251f7cbec101\",\r\n  \"slotId\": \"1b594f0e-44ef-44c9-8762-251f7cbec102\",\r\n  \"zoneId\": \"msk-center\",\r\n  \"address\": \"Москва, другой адрес, 99\",\r\n  \"phone\": \"+79990000001\",\r\n  \"description\": \"Диагностика двигателя и контроллера\"\r\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -286,7 +394,7 @@
           "script": {
             "type": "text/javascript",
             "exec": [
-              "pm.test('Уведомление создано после события', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().items.some(x=>x.eventType==='order.confirmed')).to.be.true; });"
+              "pm.test('Есть события назначения и подтверждения', () => { const types=pm.response.json().items.map(x=>x.eventType); pm.expect(types).to.include('master.declined'); pm.expect(types).to.include('master.accepted'); pm.expect(types).to.include('order.confirmed'); });"
             ]
           }
         }
@@ -320,7 +428,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"serviceId\": \"1b594f0e-44ef-44c9-8762-251f7cbec101\",\n  \"slotId\": \"1b594f0e-44ef-44c9-8762-251f7cbec112\",\n  \"zoneId\": \"msk-center\",\n  \"address\": \"Москва, ул. Примерная, д. 10\",\n  \"phone\": \"+79990000001\"\n}",
+          "raw": "{\r\n  \"serviceId\": \"1b594f0e-44ef-44c9-8762-251f7cbec101\",\r\n  \"slotId\": \"1b594f0e-44ef-44c9-8762-251f7cbec112\",\r\n  \"zoneId\": \"msk-center\",\r\n  \"address\": \"Москва, ул. Примерная, д. 10\",\r\n  \"phone\": \"+79990000001\",\r\n  \"description\": \"Диагностика двигателя и контроллера\"\r\n}",
           "options": {
             "raw": {
               "language": "json"
@@ -329,6 +437,33 @@
         },
         "url": "{{baseUrl}}/api/v1/orders"
       }
+    },
+    {
+      "name": "11. Мастер принимает заказ для теста сбоя",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/api/v1/master/orders/{{orderId}}/accept",
+        "body": {
+          "mode": "raw",
+          "raw": "{\"masterId\":\"master-saga\"}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Заявка принята перед оплатой', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('AWAITING_PAYMENT'); });"
+            ]
+          }
+        }
+      ]
     },
     {
       "name": "11. Прочитать платёж для компенсации",

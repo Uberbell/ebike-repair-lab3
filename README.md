@@ -4,17 +4,19 @@
 
 Практическое продолжение проектирования ниже: минимальная работающая реализация системы записи на выездной ремонт электровелосипедов.
 
-- Реализованы сервисы каталога, расписания, заказов, оплаты и уведомлений на Java; каждый контекст хранит данные отдельно в памяти процесса.
+- Реализованы сервисы каталога, расписания, заказов, оплаты, уведомлений и диспетчеризации мастеров; код каждого сервиса находится в отдельном Java-классе. Каждый контекст хранит данные отдельно в памяти процесса.
 - API Gateway — единственная точка входа приложения (`http://localhost:3000`).
-- Синхронный REST-путь создания заказа: заказы → каталог (тариф), расписание (удержание), оплата (сессия). При списании заказ синхронно подтверждает удержание в расписании.
-- Асинхронный путь использует in-memory mock AMQP: `payment.captured`, `payment.refund.requested`, `payment.refunded`, `order.confirmed`, `order.refunded`.
+- Клиент создаёт заявку со статусом `WAITING_FOR_MASTER`. Мастер принимает её или отказывается; после принятия удерживаются окно и создаётся платёж. Решение первого принявшего мастера закрепляет исполнителя.
+- События `repair.requested`, `master.accepted`, `master.declined`, `payment.captured`, `payment.refund.requested`, `payment.refunded`, `order.confirmed`, `order.refunded` проходят через in-memory mock broker.
 - Сага компенсирует списание полным возвратом, если удержание слота истекло до подтверждения.
 - `Idempotency-Key` защищает создание заказа от повторной отправки; одинаковый ключ с другим телом возвращает `409`.
 - Все ошибки оформлены в формате Problem Details с полем `code`; проверки обязательных полей, JSON и конфликтов идемпотентности возвращают клиентские ошибки.
 
-**Запуск в Android Studio:** откройте эту папку как Gradle-проект и дождитесь синхронизации. Используется Gradle Wrapper 9.6 и Java 25 (JDK Android Studio). Запустите задачу Gradle `application > run`. В PowerShell: `$env:JAVA_HOME='C:\Program Files\Android\Android Studio\jbr'; .\gradlew.bat run`. API Gateway слушает `http://localhost:3000`; внутренние сервисы — порты `3101`–`3105`.
+**Запуск в Android Studio:** откройте эту папку как Gradle-проект и дождитесь синхронизации. Используется Gradle Wrapper 9.6 и Java 25 (JDK Android Studio). Запустите задачу Gradle `application > run`. В PowerShell: `$env:JAVA_HOME='C:\Program Files\Android\Android Studio\jbr'; .\gradlew.bat run`. API Gateway слушает `http://localhost:3000`; сервисы — порты `3101`–`3106`.
 
-**Проверка через Postman:** импортируйте [коллекцию Android Studio](postman/android-studio-lab4.postman_collection.json) и запустите её через Collection Runner. Проверяются каталог, расписание, создание и повтор заказа, конфликт ключа, чтение оплаты, успешная оплата и возврат по саге. Для компиляции выполните `$env:JAVA_HOME='C:\Program Files\Android\Android Studio\jbr'; .\gradlew.bat build`.
+**Проверка через Postman:** импортируйте [коллекцию Android Studio](postman/android-studio-lab4.postman_collection.json) и запустите её через Collection Runner. Проверяются очередь мастера, отказ, передача заявки следующему мастеру, принятие, повтор/конфликт ключа, оплата и возврат по саге. Для компиляции выполните `$env:JAVA_HOME='C:\Program Files\Android\Android Studio\jbr'; .\gradlew.bat build`.
+
+**Импорт коллекции:** сначала запустите backend, затем в Postman откройте рабочее пространство и нажмите **Import** в верхней части боковой панели. Выберите **Files**, укажите `postman/android-studio-lab4.postman_collection.json` и нажмите **Import**. После появления коллекции в левой панели нажмите **Run** и запустите все запросы по порядку. Окружение выбирать не нужно: адрес Gateway задан в коллекции.
 
 Обоснование стека, соответствие шагам задания, ограничения моков и результаты тестирования: [docs/implementation-overview.md](docs/implementation-overview.md). Примеры сценариев: [docs/demo-scenarios.md](docs/demo-scenarios.md). Коллекция для Postman: [postman/android-studio-lab4.postman_collection.json](postman/android-studio-lab4.postman_collection.json).
 
@@ -242,3 +244,4 @@ npx --yes @redocly/cli@2.84.0 lint api/service-catalog-service.yaml api/visit-sc
 ### Вывод
 
 Выделено пять бизнес-сервисов с собственными хранилищами. Заказы координируют работу каталога, расписания и оплаты по трём межсервисным REST-направлениям. RabbitMQ передаёт шесть доменных событий и команду возврата. Если получена оплата, а слот уже недоступен, сага возвращает предоплату и уведомляет клиента. Диаграммы и контракты описывают границы, по которым сервисы можно реализовывать независимо.
+

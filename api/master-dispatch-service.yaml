@@ -1,0 +1,127 @@
+openapi: 3.0.3
+info:
+  title: master-dispatch-service
+  version: 1.0.0
+  description: Очередь заявок и решения мастеров.
+servers:
+  - url: http://localhost:3000
+    description: Локальный API Gateway лабораторной работы
+paths:
+  /api/v1/master/orders:
+    get:
+      summary: Получить заявки, доступные мастеру
+      operationId: listAvailableRepairRequests
+      parameters:
+        - name: masterId
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+          example: master-001
+      responses:
+        '200':
+          description: Заявки, которые мастер ещё не отклонил и которые не назначены другому мастеру.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, page, size, hasNext]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MasterOffer'
+                  page:
+                    type: integer
+                  size:
+                    type: integer
+                  hasNext:
+                    type: boolean
+        '400':
+          description: Не указан masterId.
+  /api/v1/master/orders/{orderId}/accept:
+    post:
+      summary: Принять заявку и назначить мастера
+      operationId: acceptRepairRequest
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MasterDecision'
+      responses:
+        '200':
+          description: Заявка принята, удержание и платёж созданы.
+        '404':
+          description: Заявка отсутствует или уже убрана из очереди.
+        '409':
+          description: Заявку уже принял другой мастер либо слот недоступен.
+  /api/v1/master/orders/{orderId}/decline:
+    post:
+      summary: Отказаться от заявки
+      operationId: declineRepairRequest
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MasterDecision'
+      responses:
+        '200':
+          description: Заявка остаётся доступной другим мастерам.
+        '404':
+          description: Заявка не найдена.
+        '409':
+          description: Мастер уже отказался от этой заявки.
+components:
+  parameters:
+    OrderId:
+      name: orderId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    MasterDecision:
+      type: object
+      additionalProperties: false
+      required: [masterId]
+      properties:
+        masterId:
+          type: string
+          minLength: 1
+          example: master-001
+    MasterOffer:
+      type: object
+      required: [orderId, serviceId, slotId, zoneId, address, description, amountMinor, currency, createdAt]
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        serviceId:
+          type: string
+          format: uuid
+        slotId:
+          type: string
+          format: uuid
+        zoneId:
+          type: string
+        address:
+          type: string
+        description:
+          type: string
+        amountMinor:
+          type: integer
+          format: int64
+        currency:
+          type: string
+          example: RUB
+        createdAt:
+          type: string
+          format: date-time

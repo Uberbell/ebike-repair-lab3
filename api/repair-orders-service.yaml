@@ -15,8 +15,7 @@ paths:
       tags:
         - public
       summary: Принять заказ на выезд
-      description: Требует роль клиента. Сохраняет заказ в PREPARING и запускает сагу в фоне. Владельцем
-        становится sub токена. Клиент периодически читает Location до получения checkoutUrl.
+      description: Клиент создаёт заявку со статусом WAITING_FOR_MASTER. После принятия мастером начинается подготовка оплаты.
       operationId: createRepairOrder
       security:
         - UserJwt: []
@@ -68,9 +67,9 @@ paths:
                 zoneId: msk-center
                 address: Москва, ул. Примерная, д. 10
                 phone: "+79990000001"
-                status: PREPARING
+                description: Диагностика двигателя и контроллера
+                status: WAITING_FOR_MASTER
                 createdAt: 2026-12-01T09:00:00Z
-                expiresAt: 2026-12-01T09:15:00Z
           headers:
             Location:
               description: URI карточки заказа.
@@ -223,7 +222,6 @@ paths:
                     phone: "+79990000001"
                     status: CONFIRMED
                     createdAt: 2026-12-01T09:00:00Z
-                    expiresAt: 2026-12-01T09:15:00Z
                     amountMinor: 350000
                     currency: RUB
                 page: 1
@@ -347,7 +345,6 @@ paths:
                 phone: "+79990000001"
                 status: AWAITING_PAYMENT
                 createdAt: 2026-12-01T09:00:00Z
-                expiresAt: 2026-12-01T09:15:00Z
                 amountMinor: 350000
                 currency: RUB
                 checkoutUrl: https://psp.example/pay/session-421
@@ -513,6 +510,9 @@ components:
         phone:
           type: string
           pattern: ^\+[1-9][0-9]{7,14}$
+        description:
+          type: string
+          maxLength: 1000
     Order:
       type: object
       additionalProperties: false
@@ -525,7 +525,6 @@ components:
         - phone
         - status
         - createdAt
-        - expiresAt
       properties:
         id:
           type: string
@@ -548,10 +547,14 @@ components:
         phone:
           type: string
           pattern: ^\+[1-9][0-9]{7,14}$
+        description:
+          type: string
+        masterId:
+          type: string
         status:
           type: string
           enum:
-            - PREPARING
+            - WAITING_FOR_MASTER
             - AWAITING_PAYMENT
             - CONFIRMING
             - CANCELLING
@@ -919,3 +922,5 @@ x-amqp-messages:
     queue: payments.refund-commands
     schema:
       $ref: "#/components/schemas/PaymentRefundRequestedCommand"
+
+
