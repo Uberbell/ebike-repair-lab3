@@ -1,0 +1,473 @@
+{
+  "info": {
+    "name": "Электровело — лабораторная №4 (Java / Android Studio)",
+    "description": "Проверки HTTP контрактов, идемпотентности, асинхронных событий и компенсации оплаты. Все запросы направляются через API Gateway.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3000"
+    },
+    {
+      "key": "orderId",
+      "value": ""
+    },
+    {
+      "key": "paymentId",
+      "value": ""
+    },
+    {
+      "key": "holdId",
+      "value": ""
+    },
+    {
+      "key": "amountMinor",
+      "value": "350000"
+    },
+    {
+      "key": "currency",
+      "value": "RUB"
+    },
+    {
+      "key": "eventTime",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Каталог работ доступен через Gateway",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "const data = pm.response.json();",
+              "pm.test('Есть услуга диагностики из ЛР-3', () => pm.expect(data.items.some(x => x.id === '1b594f0e-44ef-44c9-8762-251f7cbec101')).to.be.true);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/services?zoneId=msk-center&page=1&size=20"
+      }
+    },
+    {
+      "name": "2. Свободные окна",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "pm.test('Окна отданы по контракту', () => pm.expect(pm.response.json().items[0]).to.have.keys('id','startsAt','endsAt','zoneId'));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/slots?zoneId=msk-center&date=2030-04-15&page=1&size=20"
+      }
+    },
+    {
+      "name": "3. Happy path — создать заказ",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Заказ принят, HTTP 202', () => pm.response.to.have.status(202));",
+              "const o = pm.response.json(); pm.collectionVariables.set('orderId', o.id);",
+              "pm.test('Заказ ожидает оплату', () => pm.expect(o.status).to.eql('AWAITING_PAYMENT'));",
+              "pm.test('Есть id, срок и Location', () => { pm.expect(o.id).to.be.a('string'); pm.expect(o.expiresAt).to.be.a('string'); pm.expect(pm.response.headers.get('Location')).to.include(o.id); });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Idempotency-Key",
+            "value": "postman-happy-001"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"serviceId\": \"1b594f0e-44ef-44c9-8762-251f7cbec101\",\n  \"slotId\": \"1b594f0e-44ef-44c9-8762-251f7cbec102\",\n  \"zoneId\": \"msk-center\",\n  \"address\": \"Москва, ул. Примерная, д. 10\",\n  \"phone\": \"+79990000001\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{baseUrl}}/api/v1/orders"
+      }
+    },
+    {
+      "name": "4. Повторить создание с тем же ключом",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Повтор вернул HTTP 202', () => pm.response.to.have.status(202));",
+              "pm.test('Повтор не создал второй заказ', () => pm.expect(pm.response.json().id).to.eql(pm.collectionVariables.get('orderId')));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Idempotency-Key",
+            "value": "postman-happy-001"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"serviceId\": \"1b594f0e-44ef-44c9-8762-251f7cbec101\",\n  \"slotId\": \"1b594f0e-44ef-44c9-8762-251f7cbec102\",\n  \"zoneId\": \"msk-center\",\n  \"address\": \"Москва, ул. Примерная, д. 10\",\n  \"phone\": \"+79990000001\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{baseUrl}}/api/v1/orders"
+      }
+    },
+    {
+      "name": "5. Повторить ключ с другим телом — ожидается 409",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Конфликт тела отклонён', () => pm.response.to.have.status(409));",
+              "pm.test('Общая модель Problem Details', () => { const p=pm.response.json(); pm.expect(p.code).to.eql('IDEMPOTENCY_CONFLICT'); pm.expect(p.traceId).to.be.a('string'); });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Idempotency-Key",
+            "value": "postman-happy-001"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"serviceId\": \"1b594f0e-44ef-44c9-8762-251f7cbec101\",\n  \"slotId\": \"1b594f0e-44ef-44c9-8762-251f7cbec102\",\n  \"zoneId\": \"msk-center\",\n  \"address\": \"Москва, другой адрес, 99\",\n  \"phone\": \"+79990000001\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{baseUrl}}/api/v1/orders"
+      }
+    },
+    {
+      "name": "6. Прочитать платёж",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Платёж создан', () => pm.response.to.have.status(200));",
+              "const p=pm.response.json(); pm.collectionVariables.set('paymentId',p.paymentId); pm.collectionVariables.set('amountMinor',String(p.amountMinor)); pm.collectionVariables.set('currency',p.currency);",
+              "pm.test('Сумма по тарифу ЛР-3', () => pm.expect(p.amountMinor).to.eql(350000));",
+              "pm.test('Mock checkout URL выдан', () => pm.expect(p.checkoutUrl).to.include('mock-payment.local'));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/orders/{{orderId}}/payment"
+      }
+    },
+    {
+      "name": "6a. Внутреннее состояние платежа",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/internal/v1/payments/{{paymentId}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Внутренний endpoint оплаты вернул платёж', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().paymentId).to.eql(pm.collectionVariables.get('paymentId')); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "7. Mock webhook — списание оплаты",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.collectionVariables.set('eventTime', new Date().toISOString());"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Webhook принят', () => pm.response.to.have.status(202));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-Provider-Timestamp",
+            "value": "{{eventTime}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"providerEventId\": \"postman-payment-captured-happy\",\n  \"providerPaymentId\": \"mock-provider-payment-happy\",\n  \"merchantReference\": \"{{paymentId}}\",\n  \"status\": \"CAPTURED\",\n  \"occurredAt\": \"{{eventTime}}\",\n  \"amountMinor\": {{amountMinor}},\n  \"currency\": \"{{currency}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{baseUrl}}/webhooks/v1/payments"
+      }
+    },
+    {
+      "name": "8. Заказ подтверждён",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "pm.test('Сага завершила бронирование', () => pm.expect(pm.response.json().status).to.eql('CONFIRMED'));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/orders/{{orderId}}"
+      }
+    },
+    {
+      "name": "9. SMS поставлено провайдеру",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Уведомление создано после события', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().items.some(x=>x.eventType==='order.confirmed')).to.be.true; });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/notifications?orderId={{orderId}}"
+      }
+    },
+    {
+      "name": "10. Сага — создать второй заказ под тест сбоя",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Второй заказ принят', () => pm.response.to.have.status(202));",
+              "pm.collectionVariables.set('orderId',pm.response.json().id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Idempotency-Key",
+            "value": "postman-saga-001"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"serviceId\": \"1b594f0e-44ef-44c9-8762-251f7cbec101\",\n  \"slotId\": \"1b594f0e-44ef-44c9-8762-251f7cbec112\",\n  \"zoneId\": \"msk-center\",\n  \"address\": \"Москва, ул. Примерная, д. 10\",\n  \"phone\": \"+79990000001\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{baseUrl}}/api/v1/orders"
+      }
+    },
+    {
+      "name": "11. Прочитать платёж для компенсации",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const p=pm.response.json(); pm.collectionVariables.set('paymentId',p.paymentId); pm.collectionVariables.set('amountMinor',String(p.amountMinor)); pm.collectionVariables.set('currency',p.currency);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/orders/{{orderId}}/payment"
+      }
+    },
+    {
+      "name": "12. Получить holdId для сценария сбоя",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.collectionVariables.set('holdId',pm.response.json().holdId);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/internal/v1/demo/holds/by-order/{{orderId}}"
+      }
+    },
+    {
+      "name": "13. Имитировать истечение удержания",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/internal/v1/demo/holds/{{holdId}}/expire"
+      }
+    },
+    {
+      "name": "14. Списание после истечения — должен сработать возврат",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.collectionVariables.set('eventTime', new Date().toISOString());"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Webhook принят', () => pm.response.to.have.status(202));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-Provider-Timestamp",
+            "value": "{{eventTime}}"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"providerEventId\": \"postman-payment-captured-saga\",\n  \"providerPaymentId\": \"mock-provider-payment-saga\",\n  \"merchantReference\": \"{{paymentId}}\",\n  \"status\": \"CAPTURED\",\n  \"occurredAt\": \"{{eventTime}}\",\n  \"amountMinor\": {{amountMinor}},\n  \"currency\": \"{{currency}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": "{{baseUrl}}/webhooks/v1/payments"
+      }
+    },
+    {
+      "name": "15. Проверить возврат по заказу",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Заказ возвращён после неудачи бронирования', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('REFUNDED'); });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/orders/{{orderId}}"
+      }
+    },
+    {
+      "name": "16. Проверить статус возврата платежа",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Провайдер подтвердил полный возврат', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('REFUNDED'); });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/orders/{{orderId}}/payment"
+      }
+    },
+    {
+      "name": "17. Проверить уведомление о возврате",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Клиент получил событие о возврате', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().items.some(x=>x.eventType==='order.refunded')).to.be.true; });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/notifications?orderId={{orderId}}"
+      }
+    }
+  ]
+}
