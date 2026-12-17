@@ -4,6 +4,8 @@ info:
   version: 1.0.0
   description: Каталог работ по выездному ремонту электровелосипедов и актуальные тарифы по зонам.
 servers:
+  - url: http://127.0.0.1:3000
+    description: Локальный API Gateway лабораторной работы №4.
   - url: https://api.ebike.example
     description: Проектный адрес API Gateway
 tags:

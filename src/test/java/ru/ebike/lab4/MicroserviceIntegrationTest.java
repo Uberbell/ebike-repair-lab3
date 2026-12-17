@@ -1,150 +1,184 @@
 package ru.ebike.lab4;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
+import static ru.ebike.lab4.MicroserviceRuntime.*;
 
-public class MicroserviceIntegrationTest {
-    private static final String BASE = "http://127.0.0.1:3000";
-    private static final String SERVICE = "1b594f0e-44ef-44c9-8762-251f7cbec101";
-    private static final String HAPPY_SLOT = "1b594f0e-44ef-44c9-8762-251f7cbec102";
-    private static final String SAGA_SLOT = "1b594f0e-44ef-44c9-8762-251f7cbec112";
-    private static final HttpClient CLIENT = HttpClient.newHttpClient();
-    private static final ObjectMapper JSON = new ObjectMapper();
+class MicroserviceIntegrationTest {
     private static MicroserviceRuntime runtime;
 
-    @BeforeAll
-    static void startServices() throws Exception {
+    @BeforeAll static void start() throws Exception {
         runtime = new MicroserviceRuntime();
         runtime.start();
     }
 
-    @AfterAll
-    static void stopServices() {
-        if (runtime != null) runtime.close();
+    @AfterAll static void stop() { if (runtime != null) runtime.close(); }
+
+    @Test void catalogAndScheduleReturnOnlyContractFieldsAndSupportPagination() {
+        var catalog = ok("GET", "/api/v1/services?zoneId=msk-center&page=1&size=1", "client", "alice", null);
+        assertEquals(true, catalog.get("hasNext"));
+        assertEquals(SERVICE_ID, items(catalog).getFirst().get("id"));
+        var slots = ok("GET", "/api/v1/slots?zoneId=msk-center&date=2030-04-15", "client", "alice", null);
+        items(slots).forEach(item -> {
+            assertEquals(Set.of("id", "zoneId", "startsAt", "endsAt"), item.keySet());
+            assertTrue(String.valueOf(item.get("startsAt")).matches("2030-04-15T[0-9]{2}:00:00\\+03:00"));
+        });
+        assertEquals(400, send("GET", "/api/v1/slots?zoneId=msk-center", "client", "alice", null, Map.of()).status());
     }
 
-    @Test
-    void masterDispatchesRequestThenPaymentFlowAndCompensation() throws Exception {
-        ApiResponse catalog = request("GET", "/api/v1/services?zoneId=msk-center", null, Map.of());
-        assertEquals(200, catalog.statusCode());
-        assertTrue(items(catalog.body()).stream().anyMatch(row -> SERVICE.equals(row.get("id"))));
-
-        ApiResponse slots = request("GET", "/api/v1/slots?zoneId=msk-center&date=2030-04-15", null, Map.of());
-        assertEquals(200, slots.statusCode());
-        assertTrue(items(slots.body()).stream().anyMatch(row -> HAPPY_SLOT.equals(row.get("id"))));
-
-        Map<String, Object> happyBody = orderBody(HAPPY_SLOT);
-        Map<String, String> happyHeaders = Map.of("Idempotency-Key", "junit-happy-001");
-        ApiResponse created = request("POST", "/api/v1/orders", happyBody, happyHeaders);
-        assertEquals(202, created.statusCode());
+    @Test void masterDeclinesThenAnotherAcceptsAndPaymentConfirms() throws Exception {
+        String key = Http.id();
+        var body = orderBody(SLOT_HAPPY);
+        var created = send("POST", "/api/v1/orders", "client", "alice", body, Map.of("Idempotency-Key", key));
+        assertEquals(202, created.status());
         assertEquals("WAITING_FOR_MASTER", created.body().get("status"));
         String orderId = String.valueOf(created.body().get("id"));
+        assertEquals("/api/v1/orders/" + orderId, created.location());
 
-        assertTrue(items(request("GET", "/api/v1/master/orders?masterId=master-001", null, Map.of()).body())
-                .stream().anyMatch(row -> orderId.equals(row.get("orderId"))));
-        ApiResponse decline = request("POST", "/api/v1/master/orders/" + orderId + "/decline",
-                Map.of("masterId", "master-001"), Map.of());
-        assertEquals("DECLINED", decline.body().get("decision"));
-        assertTrue(items(request("GET", "/api/v1/master/orders?masterId=master-001", null, Map.of()).body())
-                .stream().noneMatch(row -> orderId.equals(row.get("orderId"))));
-        assertTrue(items(request("GET", "/api/v1/master/orders?masterId=master-002", null, Map.of()).body())
-                .stream().anyMatch(row -> orderId.equals(row.get("orderId"))));
-        ApiResponse accepted = request("POST", "/api/v1/master/orders/" + orderId + "/accept",
-                Map.of("masterId", "master-002"), Map.of());
-        assertEquals("AWAITING_PAYMENT", accepted.body().get("status"));
+        awaitOffer(orderId, "master-1");
+        var decline = ok("POST", decision(orderId, "decline"), "master", "master-1", Map.of("masterId", "master-1"));
+        assertEquals("DECLINED", decline.get("decision"));
+        assertFalse(sees(orderId, "master-1"));
+        assertTrue(sees(orderId, "master-2"));
+        var accepted = ok("POST", decision(orderId, "accept"), "master", "master-2", Map.of("masterId", "master-2"));
+        assertEquals("AWAITING_PAYMENT", accepted.get("status"));
+        assertEquals("master-2", accepted.get("masterId"));
+        assertTrue(String.valueOf(accepted.get("checkoutUrl")).contains("mock-payment.local"));
+        assertEquals(404, send("POST", decision(orderId, "accept"), "master", "master-3", Map.of("masterId", "master-3"), Map.of()).status());
 
-        ApiResponse replay = request("POST", "/api/v1/orders", happyBody, happyHeaders);
-        assertEquals(202, replay.statusCode());
-        assertEquals(orderId, replay.body().get("id"));
-        assertEquals("AWAITING_PAYMENT", replay.body().get("status"));
-        Map<String, Object> conflictingBody = orderBody(HAPPY_SLOT);
-        conflictingBody.put("address", "Москва, другой адрес, 99");
-        ApiResponse conflict = request("POST", "/api/v1/orders", conflictingBody, happyHeaders);
-        assertEquals(409, conflict.statusCode());
+        var replay = send("POST", "/api/v1/orders", "client", "alice", body, Map.of("Idempotency-Key", key));
+        assertEquals(created, replay);
+        var other = new LinkedHashMap<>(body);
+        other.put("address", "Москва, другой адрес, 99");
+        var conflict = send("POST", "/api/v1/orders", "client", "alice", other, Map.of("Idempotency-Key", key));
+        assertEquals(409, conflict.status());
         assertEquals("IDEMPOTENCY_CONFLICT", conflict.body().get("code"));
+        assertEquals("application/problem+json", conflict.contentType());
+        assertEquals(404, send("GET", "/api/v1/orders/" + orderId, "client", "bob", null, Map.of()).status());
 
-        Map<String, Object> payment = request("GET", "/api/v1/orders/" + orderId + "/payment", null, Map.of()).body();
-        assertEquals(350000, ((Number) payment.get("amountMinor")).intValue());
-        assertEquals(200, request("GET", "/internal/v1/payments/" + payment.get("paymentId"), null, Map.of()).statusCode());
-        assertEquals(202, request("POST", "/webhooks/v1/payments", webhook("junit-capture-happy", payment),
-                Map.of("X-Provider-Timestamp", Instant.now().toString())).statusCode());
-        assertEquals("CONFIRMED", request("GET", "/api/v1/orders/" + orderId, null, Map.of()).body().get("status"));
-        assertTrue(eventTypes(orderId).contains("order.confirmed"));
-        assertTrue(eventTypes(orderId).contains("master.declined"));
-        assertTrue(eventTypes(orderId).contains("master.accepted"));
-
-        Map<String, Object> sagaRequest = orderBody(SAGA_SLOT);
-        Map<String, Object> saga = request("POST", "/api/v1/orders", sagaRequest,
-                Map.of("Idempotency-Key", "junit-saga-001")).body();
-        String sagaOrderId = String.valueOf(saga.get("id"));
-        assertEquals("WAITING_FOR_MASTER", saga.get("status"));
-        assertEquals("AWAITING_PAYMENT", request("POST", "/api/v1/master/orders/" + sagaOrderId + "/accept",
-                Map.of("masterId", "master-003"), Map.of()).body().get("status"));
-        Map<String, Object> sagaPayment = request("GET", "/api/v1/orders/" + sagaOrderId + "/payment", null, Map.of()).body();
-        Map<String, Object> hold = request("GET", "/internal/v1/demo/holds/by-order/" + sagaOrderId, null, Map.of()).body();
-        assertEquals(200, request("POST", "/internal/v1/demo/holds/" + hold.get("holdId") + "/expire", Map.of(), Map.of()).statusCode());
-        assertEquals(202, request("POST", "/webhooks/v1/payments", webhook("junit-capture-saga", sagaPayment),
-                Map.of("X-Provider-Timestamp", Instant.now().toString())).statusCode());
-        assertEquals("REFUNDED", request("GET", "/api/v1/orders/" + sagaOrderId, null, Map.of()).body().get("status"));
-        assertEquals("REFUNDED", request("GET", "/api/v1/orders/" + sagaOrderId + "/payment", null, Map.of()).body().get("status"));
-        assertTrue(eventTypes(sagaOrderId).contains("order.refunded"));
+        assertEquals(350000, audit(orderId).get("amountMinor"));
+        assertFalse(audit(orderId).containsKey("checkoutUrl"));
+        signal(orderId, "CAPTURED");
+        awaitOrder(orderId, "CONFIRMED");
+        awaitNotification(orderId, "order.confirmed");
     }
 
-    private static Map<String, Object> orderBody(String slotId) {
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("serviceId", SERVICE);
-        body.put("slotId", slotId);
-        body.put("zoneId", "msk-center");
-        body.put("address", "Москва, ул. Примерная, д. 10");
-        body.put("phone", "+79990000001");
-        body.put("description", "Диагностика двигателя и контроллера");
-        return body;
+    @Test void successfulChargeAfterHoldExpiresIsFullyRefunded() throws Exception {
+        String orderId = createAndAccept(SLOT_SAGA);
+        assertEquals("EXPIRED", ok("POST", "/demo/v1/holds/" + orderId + "/expire", "operator", "support", null).get("status"));
+        signal(orderId, "CAPTURED");
+
+        awaitOrder(orderId, "REFUNDED");
+        var payment = audit(orderId);
+        assertEquals("REFUNDED", payment.get("status"));
+        assertNotNull(payment.get("refundId"));
+        assertNotNull(payment.get("refundedAt"));
+        awaitNotification(orderId, "order.refunded");
     }
 
-    private static Map<String, Object> webhook(String eventId, Map<String, Object> payment) {
-        return Map.of("providerEventId", eventId, "providerPaymentId", "junit-provider-" + eventId,
-                "merchantReference", payment.get("paymentId"), "status", "CAPTURED",
-                "occurredAt", Instant.now().toString(), "amountMinor", payment.get("amountMinor"),
-                "currency", payment.get("currency"));
+    @Test void declinedPaymentCancelsTheOrderAndReleasesItsSlot() throws Exception {
+        String orderId = createAndAccept(SLOT_DECLINED);
+        signal(orderId, "DECLINED");
+        awaitOrder(orderId, "CANCELLED");
+        assertEquals("FAILED", audit(orderId).get("status"));
+        assertEquals("PAYMENT_FAILED", order(orderId).get("failureReason"));
+        awaitNotification(orderId, "order.cancelled");
+        var slots = ok("GET", "/api/v1/slots?zoneId=msk-center&date=2030-04-16", "client", "alice", null);
+        assertTrue(items(slots).stream().anyMatch(slot -> SLOT_DECLINED.equals(slot.get("id"))));
     }
 
-    private static List<Map<String, Object>> items(Map<String, Object> response) {
-        return JSON.convertValue(response.get("items"), new TypeReference<>() {});
+    @Test void gatewayRejectsInternalRoutesAndUnsignedWebhook() {
+        assertEquals(404, send("GET", "/internal/v1/holds/" + Http.id(), "operator", "support", null, Map.of()).status());
+        var unsigned = send("POST", "/webhooks/v1/payments", null, null, Map.of(), Map.of("X-Provider-Timestamp", Instant.now().toString()));
+        assertEquals(401, unsigned.status());
+        assertEquals("INVALID_WEBHOOK_SIGNATURE", unsigned.body().get("code"));
+        assertEquals(401, send("GET", "/api/v1/services", null, null, null, Map.of()).status());
+        assertEquals(403, send("GET", "/api/v1/notifications", "client", "alice", null, Map.of()).status());
     }
 
-    private static List<String> eventTypes(String orderId) throws Exception {
-        Map<String, Object> response = request("GET", "/api/v1/notifications?orderId=" + orderId, null, Map.of()).body();
-        return items(response).stream().map(row -> String.valueOf(row.get("eventType"))).toList();
+    private static Map<String, Object> orderBody(String slot) {
+        return Map.of("serviceId", SERVICE_ID, "slotId", slot, "zoneId", ZONE, "address", "Москва, ул. Примерная, д. 10",
+                "phone", "+79990000001", "description", "Диагностика двигателя и контроллера");
     }
 
-    private static ApiResponse request(String method, String path, Object body,
-                                       Map<String, String> headers) throws Exception {
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(BASE + path));
-        headers.forEach(request::header);
-        if (body == null) request.method(method, HttpRequest.BodyPublishers.noBody());
-        else request.header("Content-Type", "application/json")
-                .method(method, HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body), StandardCharsets.UTF_8));
-        HttpResponse<String> response = CLIENT.send(request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-        Map<String, Object> parsed = response.body().isBlank() ? Map.of()
-                : JSON.readValue(response.body(), new TypeReference<>() {});
-        return new ApiResponse(response.statusCode(), parsed);
+    private static String createAndAccept(String slot) throws Exception {
+        var created = send("POST", "/api/v1/orders", "client", "alice", orderBody(slot), Map.of("Idempotency-Key", Http.id()));
+        assertEquals(202, created.status());
+        String id = String.valueOf(created.body().get("id"));
+        awaitOffer(id, "master-1");
+        assertEquals("AWAITING_PAYMENT", ok("POST", decision(id, "accept"), "master", "master-1", Map.of("masterId", "master-1")).get("status"));
+        return id;
     }
 
-    private record ApiResponse(int statusCode, Map<String, Object> body) {}
+    private static String decision(String orderId, String operation) { return "/api/v1/master/orders/" + orderId + "/" + operation; }
+
+    private static boolean sees(String id, String master) {
+        return items(ok("GET", "/api/v1/master/orders?masterId=" + master, "master", master, null))
+                .stream().anyMatch(item -> id.equals(item.get("orderId")));
+    }
+
+    private static void awaitOffer(String id, String master) throws Exception {
+        await("Заявка видна мастеру", () -> sees(id, master));
+    }
+
+    private static Map<String, Object> order(String id) { return ok("GET", "/api/v1/orders/" + id, "client", "alice", null); }
+
+    private static Map<String, Object> audit(String id) {
+        return ok("GET", "/api/v1/orders/" + id + "/payment", "operator", "support", null);
+    }
+
+    private static void signal(String orderId, String status) {
+        String paymentId = String.valueOf(audit(orderId).get("paymentId"));
+        var receipt = send("POST", "/demo/v1/payments/" + paymentId + "/result", "operator", "support",
+                Map.of("status", status, "providerEventId", Http.id()), Map.of());
+        assertEquals(202, receipt.status(), receipt.body().toString());
+        assertEquals(Map.of("accepted", true), receipt.body());
+    }
+
+    private static void awaitOrder(String orderId, String status) throws Exception {
+        await("Статус " + status, () -> status.equals(order(orderId).get("status")));
+    }
+
+    private static void awaitNotification(String orderId, String event) throws Exception {
+        await("Уведомление " + event, () -> items(ok("GET", "/api/v1/notifications?orderId=" + orderId, "operator", "support", null))
+                .stream().anyMatch(row -> event.equals(row.get("eventType")) && "SUBMITTED".equals(row.get("status"))));
+    }
+
+    private static void await(String message, java.util.function.BooleanSupplier condition) throws Exception {
+        Instant until = Instant.now().plus(Duration.ofSeconds(6));
+        while (Instant.now().isBefore(until)) {
+            if (condition.getAsBoolean()) return;
+            Thread.sleep(25);
+        }
+        fail(message + " не появился вовремя.");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> items(Map<String, Object> body) {
+        return (List<Map<String, Object>>) body.get("items");
+    }
+
+    private static Map<String, Object> ok(String method, String path, String role, String subject, Object body) {
+        var response = send(method, path, role, subject, body, Map.of());
+        assertEquals(200, response.status(), response.body().toString());
+        return response.body();
+    }
+
+    private static Response send(String method, String path, String role, String subject, Object body, Map<String, String> extra) {
+        var headers = new HashMap<>(extra);
+        if (role != null) headers.put("Authorization", "Bearer " + Auth.issue(role, subject));
+        if (body != null) headers.put("Content-Type", "application/json");
+        var response = Http.request(3000, path, method, Http.bytes(body), headers);
+        return new Response(response.statusCode(), Http.parse(response.body()), response.headers().firstValue("location").orElse(null),
+                response.headers().firstValue("content-type").orElse(null));
+    }
+
+    private record Response(int status, Map<String, Object> body, String location, String contentType) {}
 }

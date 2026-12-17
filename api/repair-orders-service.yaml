@@ -4,6 +4,8 @@ info:
   version: 1.0.0
   description: Оформление, просмотр и история заказов на ремонт электровелосипедов.
 servers:
+  - url: http://127.0.0.1:3000
+    description: Локальный API Gateway лабораторной работы №4.
   - url: https://api.ebike.example
     description: Проектный адрес API Gateway
 tags:
@@ -444,8 +446,65 @@ paths:
                     code: SERVICE_UNAVAILABLE
                     detail: Операция временно недоступна. Повторите запрос позже.
                     traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+  /internal/v1/orders/{orderId}/master-decision:
+    post:
+      summary: Применить решение мастера к заявке
+      operationId: applyMasterDecision
+      servers:
+        - url: http://127.0.0.1:3103
+          description: Локальный сервис заказов.
+      security:
+        - ServiceJwt: []
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [masterId, decision]
+              properties:
+                masterId:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                decision:
+                  type: string
+                  enum: [ACCEPT, DECLINE]
+      responses:
+        "200":
+          description: Решение применено.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/Order'
+                  - $ref: './master-dispatch-service.yaml#/components/schemas/DeclineReceipt'
+        "404":
+          description: Заявка не найдена.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        "409":
+          description: Мастер уже отказался, заявка назначена или окно недоступно.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 components:
   securitySchemes:
+    ServiceJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
     UserJwt:
       type: http
       scheme: bearer

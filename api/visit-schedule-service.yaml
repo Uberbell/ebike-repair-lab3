@@ -4,6 +4,8 @@ info:
   version: 1.0.0
   description: Доступность окон выезда мастеров и исключительные временные удержания.
 servers:
+  - url: http://127.0.0.1:3000
+    description: Локальный API Gateway лабораторной работы №4.
   - url: https://api.ebike.example
     description: Проектный адрес API Gateway
 tags:
@@ -160,6 +162,36 @@ paths:
                     code: SERVICE_UNAVAILABLE
                     detail: Операция временно недоступна. Повторите запрос позже.
                     traceId: 1b594f0e-44ef-44c9-8762-251f7cbec109
+  /internal/v1/slots/{slotId}:
+    get:
+      tags: [internal]
+      summary: Получить время и зону выбранного окна
+      operationId: getInternalSlot
+      servers:
+        - url: http://127.0.0.1:3102
+          description: Локальный сервис расписания.
+      security:
+        - ServiceJwt: []
+      parameters:
+        - name: slotId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Временное окно.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Slot"
+        "404":
+          description: Временное окно не найдено.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
   /internal/v1/holds:
     post:
       tags:

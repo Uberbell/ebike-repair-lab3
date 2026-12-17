@@ -15,7 +15,8 @@ dependencies {
 }
 
 java { toolchain { languageVersion.set(JavaLanguageVersion.of(25)) } }
-
+sourceSets.main { java.setSrcDirs(listOf("services/java", "mocks/java")) }
 application { mainClass.set("ru.ebike.lab4.MicroserviceRuntime") }
 
+tasks.withType<JavaCompile>().configureEach { options.encoding = "UTF-8" }
 tasks.test { useJUnitPlatform() }

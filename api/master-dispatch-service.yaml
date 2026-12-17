@@ -4,8 +4,10 @@ info:
   version: 1.0.0
   description: Очередь заявок и решения мастеров.
 servers:
-  - url: http://localhost:3000
+  - url: http://127.0.0.1:3000
     description: Локальный API Gateway лабораторной работы
+security:
+  - MasterJwt: []
 paths:
   /api/v1/master/orders:
     get:
@@ -46,6 +48,7 @@ paths:
       operationId: acceptRepairRequest
       parameters:
         - $ref: '#/components/parameters/OrderId'
+        - $ref: '#/components/parameters/DecisionKey'
       requestBody:
         required: true
         content:
@@ -55,6 +58,10 @@ paths:
       responses:
         '200':
           description: Заявка принята, удержание и платёж созданы.
+          content:
+            application/json:
+              schema:
+                $ref: './repair-orders-service.yaml#/components/schemas/Order'
         '404':
           description: Заявка отсутствует или уже убрана из очереди.
         '409':
@@ -65,6 +72,7 @@ paths:
       operationId: declineRepairRequest
       parameters:
         - $ref: '#/components/parameters/OrderId'
+        - $ref: '#/components/parameters/DecisionKey'
       requestBody:
         required: true
         content:
@@ -74,12 +82,29 @@ paths:
       responses:
         '200':
           description: Заявка остаётся доступной другим мастерам.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeclineReceipt'
         '404':
           description: Заявка не найдена.
         '409':
           description: Мастер уже отказался от этой заявки.
 components:
+  securitySchemes:
+    MasterJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
   parameters:
+    DecisionKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Стабильный ключ повтора. Если не передан, вычисляется из мастера, заявки и решения.
+      schema:
+        type: string
+        format: uuid
     OrderId:
       name: orderId
       in: path
@@ -88,6 +113,20 @@ components:
         type: string
         format: uuid
   schemas:
+    DeclineReceipt:
+      type: object
+      additionalProperties: false
+      required: [orderId, decision, status]
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        decision:
+          type: string
+          enum: [DECLINED]
+        status:
+          type: string
+          enum: [WAITING_FOR_MASTER]
     MasterDecision:
       type: object
       additionalProperties: false

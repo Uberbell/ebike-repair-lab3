@@ -4,6 +4,8 @@ info:
   version: 1.0.0
   description: Создание и сверка платёжной сессии, обработка webhook и полный возврат предоплаты.
 servers:
+  - url: http://127.0.0.1:3000
+    description: Локальный API Gateway лабораторной работы №4.
   - url: https://api.ebike.example
     description: Проектный адрес API Gateway
 tags:
